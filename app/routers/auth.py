@@ -105,17 +105,23 @@ def _sign_in(email: str, password: str) -> tuple[object | None, str | None]:
     не подошёл; при сбое сети сообщение пользователю не показывается, чтобы
     не выдавать детали сервиса.
     """
-    try:
-        client = auth_service.new_anon_client()
-        res = client.auth.sign_in_with_password({"email": email, "password": password})
-    except auth_service.AUTH_ERRORS as exc:
-        if auth_service.is_invalid_credentials_error(exc):
-            return None, None
-        return None, _error_message(exc)
-    if res.session is None:
-        # Ответ сервиса без сессии — сбой, а не ошибка введённых данных.
-        return None, "Сервис входа временно недоступен. Попробуйте позже."
-    return res.session, None
+    for attempt in range(2):
+        try:
+            client = auth_service.new_anon_client()
+            res = client.auth.sign_in_with_password(
+                {"email": email, "password": password}
+            )
+        except auth_service.AUTH_ERRORS as exc:
+            if isinstance(exc, auth_service.AuthRetryableError) and attempt == 0:
+                continue
+            if auth_service.is_invalid_credentials_error(exc):
+                return None, None
+            return None, _error_message(exc)
+        if res.session is None:
+            # Ответ сервиса без сессии — сбой, а не ошибка введённых данных.
+            return None, "Сервис входа временно недоступен. Попробуйте позже."
+        return res.session, None
+    return None, "Сервис входа временно недоступен. Попробуйте позже."
 
 
 def _sign_in_with_lthub_password(

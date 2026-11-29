@@ -11,6 +11,7 @@ from supabase_auth.errors import (
     AuthError,
     AuthInvalidCredentialsError,
     AuthInvalidJwtError,
+    AuthRetryableError,
     AuthSessionMissingError,
     AuthWeakPasswordError,
 )
@@ -232,9 +233,14 @@ def friendly_auth_error(exc: Exception) -> str:
     # GoTrue иногда присылает 5xx/429 с кодом invalid_credentials и текстом
     # «Invalid login credentials». Сбой сервиса нельзя показывать как ошибку
     # введённых данных — statuses проверяются раньше любых текстовых эвристик.
-    if isinstance(exc, (httpx.HTTPError, SupabaseNotConfiguredError)) or (
-        isinstance(status, int) and status >= 500
-    ):
+    if isinstance(
+        exc,
+        (
+            httpx.HTTPError,
+            SupabaseNotConfiguredError,
+            AuthRetryableError,
+        ),
+    ) or (isinstance(status, int) and status >= 500):
         return "Сервис входа временно недоступен. Попробуйте позже."
     if (
         (isinstance(status, int) and status == 429)

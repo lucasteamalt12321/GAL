@@ -428,6 +428,15 @@ def test_friendly_auth_error_server_failure_is_service_unavailable() -> None:
     )
 
 
+def test_friendly_auth_error_sdk_timeout_is_service_unavailable() -> None:
+    from supabase_auth.errors import AuthRetryableError
+
+    exc = AuthRetryableError("The read operation timed out", 0)
+    assert auth_service.friendly_auth_error(exc) == (
+        "Сервис входа временно недоступен. Попробуйте позже."
+    )
+
+
 def test_friendly_auth_error_5xx_invalid_credentials_is_service_unavailable() -> None:
     from supabase_auth.errors import AuthApiError
 
@@ -916,6 +925,80 @@ def test_login_httpx_failure_is_service_unavailable(monkeypatch) -> None:
     assert resp.status_code == 200
     assert "Сервис входа временно недоступен" in resp.text
     assert "Неверный email или пароль" not in resp.text
+
+
+def test_login_sdk_timeout_is_service_unavailable(monkeypatch) -> None:
+    from supabase_auth.errors import AuthRetryableError
+
+    client.cookies.clear()
+
+    class _AuthStub:
+        def sign_in_with_password(self, _payload):
+            raise AuthRetryableError("The read operation timed out", 0)
+
+    def _unexpected_fallback(**_kwargs):
+        raise AssertionError("LTHub fallback must not mask a Supabase outage")
+
+    monkeypatch.setattr(
+        auth_service,
+        "resolve_login_account",
+        lambda _ident: ("uid-1", "lthub-oauth-8@example.com"),
+    )
+    monkeypatch.setattr(
+        auth_service, "new_anon_client", lambda: SimpleNamespace(auth=_AuthStub())
+    )
+    monkeypatch.setattr(
+        auth_router, "_sign_in_with_lthub_password", _unexpected_fallback
+    )
+    resp = client.post(
+        "/auth/login", data={"email": "LucasTeam", "password": "secret1"}
+    )
+    assert resp.status_code == 200
+    assert "Сервис входа временно недоступен" in resp.text
+    assert "Не удалось выполнить запрос" not in resp.text
+    assert "Неверный email или пароль" not in resp.text
+
+
+def test_login_sdk_timeout_retries_with_fresh_client(monkeypatch) -> None:
+    from supabase_auth.errors import AuthRetryableError
+
+    client.cookies.clear()
+    attempts = 0
+    session = SimpleNamespace(
+        access_token="access-token", refresh_token="refresh-token"
+    )
+
+    class _AuthStub:
+        def sign_in_with_password(self, _payload):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise AuthRetryableError("The read operation timed out", 0)
+            return SimpleNamespace(session=session)
+
+    def _new_client():
+        return SimpleNamespace(auth=_AuthStub())
+
+    def _unexpected_fallback(**_kwargs):
+        raise AssertionError("A successful retry must not invoke LTHub fallback")
+
+    monkeypatch.setattr(
+        auth_service,
+        "resolve_login_account",
+        lambda _ident: ("uid-1", "lthub-oauth-8@example.com"),
+    )
+    monkeypatch.setattr(auth_service, "new_anon_client", _new_client)
+    monkeypatch.setattr(
+        auth_router, "_sign_in_with_lthub_password", _unexpected_fallback
+    )
+    resp = client.post(
+        "/auth/login",
+        data={"email": "LucasTeam", "password": "secret1"},
+        follow_redirects=False,
+    )
+    assert resp.status_code == 303
+    assert attempts == 2
+    assert "gal_session" in resp.cookies
 
 
 def test_resolve_login_email_propagates_service_failure(monkeypatch) -> None:
