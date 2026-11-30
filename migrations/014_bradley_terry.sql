@@ -3,7 +3,7 @@
 --
 -- Идея (docs/idea.md): из личных шкал пользователей строятся попарные
 -- сравнения, силы достижений оцениваются моделью Bradley–Terry. Python-сервис
--- app/services/bradley_terry.py считает силы, RPC apply_bt_ratings() атомарно
+-- app/services/ranking/model.py считает силы, RPC apply_bt_ratings() атомарно
 -- пишет их и пересчитывает ранги.
 --
 -- 1. Колонки bt_strength (логит-сила, больше = сложнее), bt_rating

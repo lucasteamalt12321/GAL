@@ -27,7 +27,7 @@
 - **Database / Auth / Storage:** Supabase (PostgreSQL + Auth + Storage)
 - **Frontend:** Jinja2 SSR + небольшой vanilla JS/CSS
 - **Deploy:** Vercel
-- **Качество:** pytest, ruff, GitHub Actions
+- **Качество:** pytest, ruff, deslop-please (архитектура Python), GitHub Actions
 
 ## Структура
 
@@ -38,14 +38,16 @@ app/
 ├── presentation.py        # подписи enum-значений и форматирование дат
 ├── database/connection.py # клиенты Supabase (anon + service role)
 ├── routers/               # HTTP-маршруты
-├── services/              # бизнес-логика (включая submissions.py — ошибки и отпечатки заявок D25)
+├── services/
+│   ├── ranking/           # BT-модель, ядро рангов, пересчёт и лидерборды
+│   └── …                  # остальная бизнес-логика (включая submissions.py — ошибки и отпечатки заявок D25)
 ├── schemas/               # зарезервировано под Pydantic-схемы API
 ├── templates/             # Jinja2-шаблоны
 └── static/                # CSS/JS/favicon
 
 migrations/                # SQL-миграции Supabase (001–039)
 scripts/                   # применение миграций, live-e2e, backfill_proof_hashes.py (после 036)
-tests/                     # pytest
+tests/                     # pytest: auth, content, platform, rankings, submissions
 ```
 
 ## Локальная разработка
@@ -109,9 +111,10 @@ uvicorn app.main:app --reload
 pytest
 ruff check .
 ruff format --check .
+deslop-please --lang py
 ```
 
-CI (`.github/workflows/ci.yml`) запускает ruff и pytest на каждый push в `main` и каждый pull request.
+CI (`.github/workflows/ci.yml`) запускает ruff и pytest на каждый push в `main` и каждый pull request. Архитектурная проверка `deslop-please --lang py` выполняется локально; тесты сгруппированы по доменам в `tests/auth`, `tests/content`, `tests/platform`, `tests/rankings`, `tests/submissions`.
 
 ## Вход через LTHub
 

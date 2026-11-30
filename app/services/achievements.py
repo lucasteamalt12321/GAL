@@ -51,7 +51,7 @@ PROFILE_SELECT = "id,username,display_name,avatar_url,role,created_at"
 VIEW_NAME = "public_achievements"
 VIEW_SELECT = (
     "id,title,status,ranking_status,rank,is_temporary,evaluation_count,"
-    "average_position,sort_strength,rank_order,created_at,category"
+    "average_position,sort_strength,rank_order,bt_rating,created_at,category"
 )
 VIEW_RANK_FIELDS = (
     "rank",

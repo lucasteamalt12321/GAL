@@ -69,6 +69,11 @@
       <span class="stat-label">Оценок</span>
       <span class="stat-value">{{ achievement.evaluation_count }}</span>
     </div>
+    <div class="stat">
+      <span class="stat-label">Очки за прохождение</span>
+      <span class="stat-value">{{ "%.2f"|format(completion_points) }}</span>
+      <span class="stat-sub">{{ points_hint }}</span>
+    </div>
   </div>
 
   {% if achievement.bt_rating|default(none, true) is not none %}

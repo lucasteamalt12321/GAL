@@ -1,7 +1,7 @@
 -- GAL — 025: надёжность Bradley–Terry (SE и 95% доверительный интервал)
 -- 025_bt_uncertainty.sql
 --
--- Python-сервис app/services/bradley_terry.py оценивает погрешность силы
+-- Python-сервис app/services/ranking/model.py оценивает погрешность силы
 -- кластерным бутстрэпом по личным шкалам. Здесь добавляются поля хранения:
 --   bt_rating_se     — стандартная ошибка в единицах рейтинга;
 --   bt_rating_ci_low, bt_rating_ci_high — границы 95% ДИ.

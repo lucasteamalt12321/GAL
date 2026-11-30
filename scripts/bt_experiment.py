@@ -20,7 +20,7 @@ from statistics import mean
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.bradley_terry import (
+from app.services.ranking.model import (
     Comparison,
     fit_bradley_terry,
     win_probability,

@@ -17,7 +17,7 @@ import logging
 from collections import defaultdict
 
 from app.services import auth as auth_service
-from app.services import bradley_terry
+from app.services.ranking import model
 
 logger = logging.getLogger(__name__)
 
@@ -77,16 +77,14 @@ def recompute_global_ratings() -> dict | None:
             continue
         scales[str(row["user_id"])].append((achievement_id, float(row["position"])))
 
-    comparisons = bradley_terry.build_comparisons(scales)
+    comparisons = model.build_comparisons(scales)
     if not comparisons:
         return {"items": 0, "comparisons": 0}
 
     item_ids = {item for c in comparisons for item in (c.winner, c.loser)}
-    ratings = bradley_terry.fit_bradley_terry(item_ids, comparisons)
-    rounds = bradley_terry.bootstrap_rounds(
-        len(comparisons), settings.bt_bootstrap_replicates
-    )
-    ratings = bradley_terry.with_bootstrap_intervals(
+    ratings = model.fit_bradley_terry(item_ids, comparisons)
+    rounds = model.bootstrap_rounds(len(comparisons), settings.bt_bootstrap_replicates)
+    ratings = model.with_bootstrap_intervals(
         scales,
         ratings,
         replicates=rounds,
@@ -253,7 +251,7 @@ def _temporary_payload(client) -> list[dict]:
                 "achievement_id": achievement_id,
                 "application_id": application_id,
                 "strength": round(strength, 10),
-                "rating": round(bradley_terry.rating_from_strength(strength), 4),
+                "rating": round(model.rating_from_strength(strength), 4),
                 "evaluator_count": len(votes),
                 "ordinary_evaluation_count": ordinary_count,
             }

@@ -46,7 +46,7 @@ L(s) = Σ_{i,j} w_ij [ y_ij ln σ(s_i-s_j) + (1-y_ij) ln σ(s_j-s_i) ]
 
 Остановка — `max |ln θ_i^(new) − ln θ_i^(old)| < 1e-9` или 500 итераций. Prior `α=0.5` делает оценку конечной для изолированных достижений и стабилизирует редкие пары. Достижение без сравнений получает `s=0` (средний уровень).
 
-Реализация — чистый Python без numpy/scipy: [`app/services/bradley_terry.py`](../app/services/bradley_terry.py).
+Реализация — чистый Python без numpy/scipy: [`app/services/ranking/model.py`](../app/services/ranking/model.py).
 
 ## 4. Рейтинг и место
 
@@ -113,7 +113,7 @@ ci_high  = 1000 + 400/ln10 · percentile_97.5(s)
 submit_evaluation / модерация / принятие жалобы
         │
         ▼
-app/services/bt_recompute.py  (service role: все evaluations + published achievements)
+app/services/ranking/recompute.py  (service role: все evaluations + published achievements)
         │  build_comparisons → fit_bradley_terry
         │  with_bootstrap_intervals (кластерный бутстрэп → se/ci)
         ▼

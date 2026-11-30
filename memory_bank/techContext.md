@@ -10,7 +10,7 @@
 | Auth         | Supabase Auth (email + password)    |
 | Storage      | Supabase Storage (proofs)           |
 | Деплой       | Vercel (основной) + Appwrite Function `gal-mirror` (зеркало) |
-| Линтер       | ruff                                |
+| Линтеры     | ruff, deslop-please (архитектура Python) |
 | Пакеты       | pip (requirements.txt)              |
 
 ## Зависимости
@@ -26,7 +26,7 @@ python-multipart
 ```
 
 Тестовые: `pytest`, `ruff==0.17.4`. Bradley–Terry реализован на чистом Python
-(без numpy/scipy): `app/services/bradley_terry.py`.
+(без numpy/scipy): `app/services/ranking/model.py`.
 
 ## Доступ к БД (решение, D1)
 
@@ -87,7 +87,7 @@ OAUTH_LTHUB_REDIRECT_URIS=    # доп. redirect URI через запятую (
 ## Appwrite (self-hosted, D20/D21)
 
 - Endpoint `https://aw2.ravva.su/v1`, проект `6b019993003c1f1df715` «Global achievements list» (владелец — классный руководитель); доступ только по API-ключу, консоль владельца не использовалась. Сервер 2.7.4, CLI 28.14.0, конфиг `appwrite.config.json`.
-- Function `gal-mirror`: python-3.12, entrypoint `main.py`, execute.any, timeout 60, активный deployment `6b0aaef0b433f12002ba` (2026-11-28; промежуточные `6b0aae03e1944c2b0344` и `6b0aaea4db8a5b2ddfb0` перекрыты). `appwrite/functions/gal-mirror/main.py` — ASGI-адаптер на `httpx.ASGITransport` к тому же `app.main:app`; open-runtimes импортирует entrypoint как `function.main`, поэтому каталог адаптера добавляется в `sys.path`. До импорта `app.main` адаптер задаёт `SUPABASE_TIMEOUT_SECONDS=2.0`: внешний прокси aw2 обрывает ответы дольше ~5 с. Клиенты Supabase создаются через `new_supabase_httpx_client()` с `http2=False`; сбои lookup/5xx/429 теперь не маскируются под неверный пароль.
+- Function `gal-mirror`: python-3.12, entrypoint `main.py`, execute.any, timeout 60, активный deployment `6b0da5ea905a52bc06da` (2026-11-30; код с Vercel-fallback для read-only GET, архив `120449` байт, SHA-256 `bb20bee399ba953fe9af385b631c6068a9ee0207602e968407d3c6808f74e04d` — возвращён после временного PATCH D34; сами временные `6b0da4b8f1a299066d96`, `6b0da5082e334b84fbc7`, `6b0da5a3a3e38f2ff319` перекрыты). Прежние активные: `6b0d95563aa76af92aa9` (fallback), `6b0d8eca5950c9c6d16e` (D32, `119091` байт), `6b0c16983c4281e0094c` (2026-11-29), `6b0aaef0b433f12002ba` (2026-11-28). `appwrite/functions/gal-mirror/main.py` — ASGI-адаптер на `httpx.ASGITransport` к тому же `app.main:app`; open-runtimes импортирует entrypoint как `function.main`, поэтому каталог адаптера добавляется в `sys.path`. До импорта `app.main` адаптер задаёт `SUPABASE_TIMEOUT_SECONDS=2.0`: внешний прокси aw2 обрывает ответы дольше ~5 с. Клиенты Supabase создаются через `new_supabase_httpx_client()` с `http2=False`; сбои lookup/5xx/429 теперь не маскируются под неверный пароль.
 - Сборка: `python scripts/build_appwrite_mirror.py` → `appwrite/build/gal-mirror/` (в `.gitignore`); деплой через `appwrite functions create-deployment … --activate`. Зависимости функции без `uvicorn`. Перед деплоем использовался изолированный снимок зафиксированного HEAD с патчем.
 - Переменные функции: `SUPABASE_*` (секреты), `SUPABASE_TIMEOUT_SECONDS=2.0`, `APP_ENV=production`, `APP_URL`/`MIRROR_BASE_URL` = `https://gal.ravva.su`, `LTHUB_TIMING_LOG` = true. Ключи Appwrite (`APPWRITE_API_KEY`/`APPWRITE_TOKEN`) в функцию **не** передаются. Supabase остаётся единственной БД. Пробная `SUPABASE_BATCH_POSTGREST=1` создавалась 2026-11-28 и тогда же удалена: батчинг не срабатывает на `.range(...)` в `list_achievements()` и ухудшал `/achievements` до ~8 с + 503; переменных снова 9.
 - Публичный домен `gal.ravva.su` подключён proxy rule `6b02d026bc09176f991b` к `gal-mirror`; DNS `CNAME sites.aw2.ravva.su`, статус правила `verified`. В Appwrite 2.7 отдельного `/v1/functions/{id}/domains` нет (404), используются proxy rules. D21 остаётся `in_progress`: внешний таймаут ингреса ~5 с требует доступа к инфраструктуре aw2. `site_url` и `uri_allow_list` Supabase Auth настроены 2026-11-27; `uri_allow_list` должен быть запятой-разделённым списком glob-паттернов — JSON-массив ломает GoTrue.
@@ -138,15 +138,16 @@ OAUTH_LTHUB_REDIRECT_URIS=    # доп. redirect URI через запятую (
 
 - `uvicorn app.main:app --reload`
 - Реальный Supabase development project.
-- **Прокси-переменные и pytest (2026-11-27):** `NO_PROXY` со значением `[::1]` ломает `httpx` — при создании клиента он строит `URLPattern` из записей no-proxy и падает на `InvalidURL: Invalid port: ':1]'`. В таком окружении `tests/test_auth.py::test_register_rejects_reserved_lthub_email` падает только в полном прогоне (предыдущий тест оставляет куку сессии, и следующий запрос доходит до `new_anon_client`). Обход: запуск с `NO_PROXY=` (или без IPv6-литералов в списке). Это окружение, а не дефект кода.
-- **Сеть (2026-10-20):** локальная сеть периодически блэкхолит TCP-диапазоны Supabase (`8.47.69.0/24`, `8.6.112.0/24`); DNS исправен (адреса пула ротируются), обрыв — именно на TCP-коннекте, не на резолве. Обход: VPN/прокси (для httpx — `HTTPS_PROXY` в окружении процесса) либо локальный Supabase (`supabase start`, нужен Docker). При недоступности Supabase БД-страницы отдают 503 (таймаут PostgREST 6 с), а не 500.
+- **Прокси-переменные и pytest (2026-11-27):** `NO_PROXY` со значением `[::1]` ломает `httpx` — при создании клиента он строит `URLPattern` из записей no-proxy и падает на `InvalidURL: Invalid port: ':1]'`. В таком окружении `tests/auth/test_auth.py::test_register_rejects_reserved_lthub_email` падает только в полном прогоне (предыдущий тест оставляет куку сессии, и следующий запрос доходит до `new_anon_client`). Обход: запуск с `NO_PROXY=` (или без IPv6-литералов в списке). Это окружение, а не дефект кода.
+- **Сеть (2026-10-20):** локальная сеть периодически блэкхолит TCP-диапазоны Supabase (`8.47.69.0/24`, `8.6.112.0/24`); DNS исправен (адреса пула ротируются), обрыв — именно на TCP-коннекте, не на резолве. Обход: VPN/прокси (для httpx — `HTTPS_PROXY` в окружении процесса) либо локальный Supabase (`supabase start`, нужен Docker). При недоступности Supabase БД-страницы отдают 503 (таймаут PostgREST 6 с), а не 500. **Рабочий read-only маршрут (2026-11-30):** `curl -H 'Accept-Encoding: identity' https://gal.ravva.su/achievements/{id}` отдаёт обычный HTML; без явного `identity` nginx отдаёт brotli-байты, которые локальный `curl` не декодирует, а прямой `gal-inky.vercel.app` из этой сети таймаутит.
 
 ## CI/CD
 
 - GitHub Actions: `.github/workflows/ci.yml` — `ruff check`, `ruff format --check`, `pytest` на push в `main` и PR.
 - Push → Vercel (production).
-- Локальная проверка: `pytest`, `ruff check .`, `ruff format --check .` (конфигурация — `ruff.toml`, `target-version = "py312"`, одноразовые скрипты исключены).
-- Тесты: 450 (ранкинг/BT с инвариантом «каждая пара = соревнование», детерминизм, краевые случаи бутстрэпа и anchored strength, канонические определения SQL-миграций, guard/запись SE и CI, независимость и уникальность голосов топ-5, переход на третьей оценке, вьюха и fallback, видимость доказательств и запрет скрытия верификации создателя, отказоустойчивость входа по нику, OAuth клиент и провайдер, «Мои заявки», сложность/сравнения, живые оценки, роуты, CSRF, resilience, hardening, публичные профили/списки прошедших, заявки топ-5, v1.1–v1.17 сценарии, инварианты 035/036/039, дедупликация и правило приёма заявки D28 (`tests/test_submission_dedupe.py`, 37 тестов)).
+- Локальная проверка: `pytest`, `ruff check .`, `ruff format --check .`, `deslop-please --lang py` (конфигурация — `ruff.toml`, `target-version = "py312"`, одноразовые скрипты исключены).
+- Тесты сгруппированы по доменам: `tests/auth/`, `tests/content/`, `tests/platform/`, `tests/rankings/`, `tests/submissions/`; корневые `__init__.py` и `conftest.py` сохранены. Полный прогон 2026-11-29 — 485 passed / 2 ранее известных batching-failure; `deslop-please --lang py` — 0 diagnostics.
+- Покрытие сохранилось: детерминизм, краевые случаи бутстрэпа и anchored strength, канонические определения SQL-миграций, guard/запись SE и CI, независимость и уникальность голосов топ-5, переход на третьей оценке, вьюха и fallback, видимость доказательств и запрет скрытия верификации создателя, отказоустойчивость входа по нику, OAuth клиент и провайдер, «Мои заявки», сложность/сравнения, живые оценки, роуты, CSRF, resilience, hardening, публичные профили/списки прошедших, заявки топ-5, v1.1–v1.17 сценарии, инварианты 035/036/039, дедупликация и правило приёма заявки D28 (`tests/submissions/test_submission_dedupe.py`, 37 тестов)).
 - Bradley–Terry: `scripts/recompute_bt.py` (service role), эксперимент `scripts/bt_experiment.py`; SE/CI — кластерный бутстрэп (`BT_BOOTSTRAP_REPLICATES`, `BT_BOOTSTRAP_SEED`); временный топ-5 — `recompute_temporary_ratings` + `apply_temporary_ratings`; формула/ограничения — `docs/bradley_terry.md`.
 - LTHub OAuth: публичный PKCE-клиент `gal`, provider в BankBot `core/oauth.py`; GAL-клиент — `app/routers/lthub_auth.py` + `app/services/lthub_accounts.py`.
 - GAL как OAuth-провайдер: `app/services/oauth_provider.py` + `app/routers/oauth.py`; клиент LTHub (`lthub`, публичный, PKCE S256) — статический реестр; LTHub-клиент — `core/gal_oauth.py` (BankBot).
@@ -155,4 +156,5 @@ OAUTH_LTHUB_REDIRECT_URIS=    # доп. redirect URI через запятую (
 ## Правила проверки кода
 
 - Всегда прогонять `ruff check` + `ruff format` после изменений.
+- Проверять Python-архитектуру через `deslop-please --lang py`; не скрывать диагностики allowlist-исключениями.
 - Markdown-файлы линтером не проверяются.

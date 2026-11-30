@@ -12,7 +12,7 @@
 --   1. Удаляем только строки, потерявшие право на временный рейтинг (заявка
 --      больше не approved, достижение не published, набрало 3 оценки или
 --      вошло в постоянный топ-5). Условия повторяют eligibility из
---      bt_recompute._temporary_payload.
+--      ranking.recompute._temporary_payload.
 --   2. Вставляем payload через ON CONFLICT (achievement_id) DO UPDATE.
 --
 -- В стационарном режиме payload содержит все одобренные eligible-заявки,

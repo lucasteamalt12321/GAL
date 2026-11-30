@@ -8,7 +8,7 @@
 import re
 from pathlib import Path
 
-MIGRATIONS = Path(__file__).resolve().parents[1] / "migrations"
+MIGRATIONS = Path(__file__).resolve().parents[2] / "migrations"
 
 
 def _collapse(sql: str) -> str:

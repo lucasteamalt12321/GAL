@@ -46,9 +46,11 @@ gal/
 │   │   ├── oauth.py        ← GAL как OAuth 2.0 provider (PKCE)
 │   │   └── moderation.py
 │   ├── services/
-│   │   ├── bradley_terry.py ← попарные сравнения + MM-оценка
-│   │   ├── bt_recompute.py  ← пересчёт по БД через service role
-│   │   ├── ranking.py      ← порядок рангов по BT, player_score
+│   │   ├── ranking/
+│   │   │   ├── model.py       ← попарные сравнения + MM-оценка + бутстрэп
+│   │   │   ├── core.py        ← порядок рангов по BT + player_score
+│   │   │   ├── recompute.py   ← пересчёт по БД через service role + RPC
+│   │   │   └── leaderboards.py ← чтение лидербордов достижений и игроков
 │   │   ├── oauth_provider.py ← коды/токены провайдера GAL
 │   │   ├── lthub_accounts.py ← LTHub identity → Supabase-сессия
 │   │   ├── achievements.py
@@ -61,7 +63,7 @@ gal/
 │   └── schemas/            ← зарезервировано под Pydantic-схемы API
 ├── templates/
 ├── static/
-├── tests/
+├── tests/                  ← auth, content, platform, rankings, submissions
 ├── migrations/
 ├── .github/workflows/ci.yml
 ├── requirements.txt
@@ -124,6 +126,14 @@ gal/
 Пересчёт запускается после оценки, модерации и принятия жалобы; запись
 атомарна (advisory lock), ошибка пересчёта не ломает пользовательский сценарий.
 При росте данных полный пересчёт нужно вынести в батч/материализацию.
+
+Границы пакета `app/services/ranking/`: `model.py` не обращается к БД, `core.py`
+задаёт чистые правила порядка/очков, `recompute.py` выполняет постоянный и
+временный пересчёт через service role, `leaderboards.py` возвращает read-модели
+страниц. Жизненный цикл заявок топ-5 остаётся в `app/services/top5.py`.
+
+`deslop-please --lang py` проверяет модульные циклы, связи и структуру каталогов.
+После реорганизации 2026-11-29 архитектурных диагностик нет; allowlist не менялся.
 
 ### 5. Security / RLS
 

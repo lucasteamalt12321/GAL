@@ -9,7 +9,7 @@
 
 Производное в БД хранится в `achievements.rank`; эта логика повторяет
 `public.recompute_ranks_internal()`. Сами силы считает
-`app/services/bradley_terry.py`, пересчёт применяется RPC `apply_bt_ratings`.
+`app/services/ranking/model.py`, пересчёт применяется RPC `apply_bt_ratings`.
 """
 
 from __future__ import annotations
@@ -76,3 +76,28 @@ def player_score(bt_rating: float | None, max_bt_rating: float | None) -> float:
     if bt_rating is None or max_bt_rating is None:
         return 0.0
     return round(1000.0 * 10 ** ((float(bt_rating) - float(max_bt_rating)) / 400.0), 2)
+
+
+def earns_points(row: Mapping) -> bool:
+    """Даёт ли achievement очки за подтверждённое прохождение.
+
+    Очки начисляются только за опубликованные ранжированные достижения с
+    постоянным местом. Временная позиция топ-5 сама по себе награды не даёт:
+    у неё нет ``permanent_rank``. У ranked-достижения со временным слоем
+    постоянное место сохраняется — такое achievement продолжает давать очки.
+    """
+    status = row.get("status")
+    if status is not None and status != "published":
+        return False
+    if row.get("ranking_status", "ranked") != "ranked":
+        return False
+    if not row.get("permanent_rank", row.get("rank")):
+        return False
+    return row.get("bt_rating") is not None
+
+
+def completion_points(row: Mapping, max_bt_rating: float | None) -> float:
+    """Награда за прохождение achievement по глобальной BT-шкале."""
+    if not earns_points(row):
+        return 0.0
+    return player_score(row.get("bt_rating"), max_bt_rating)

@@ -1,7 +1,7 @@
 # GAL — идея и исследовательская рамка проекта
 
 > **Статус:** модель Bradley–Terry реализована (v1.2): см.
-> [`bradley_terry.md`](bradley_terry.md), `app/services/bradley_terry.py`,
+> [`bradley_terry.md`](bradley_terry.md), `app/services/ranking/model.py`,
 > миграцию `014_bradley_terry.sql` и эксперимент `scripts/bt_experiment.py`.
 > Черновик концепции для конкурсной/исследовательской работы. Описывает GAL как
 > инженерную систему с конкретной математической задачей (попарные сравнения и

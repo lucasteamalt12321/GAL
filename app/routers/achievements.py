@@ -10,6 +10,8 @@ from app.services import achievements as achievements_service
 from app.services import completions as completions_service
 from app.services import evaluation as evaluation_service
 from app.services import top5 as top5_service
+from app.services.ranking import core as ranking_core
+from app.services.ranking import leaderboards as rankings_service
 from app.templating import templates
 
 router = APIRouter(prefix="/achievements", tags=["achievements"])
@@ -764,6 +766,23 @@ def _require_own_pending(request: Request, item: dict) -> None:
         raise HTTPException(status_code=403, detail="Achievement is not editable")
 
 
+def _points_hint(item: dict) -> str:
+    """Почему карточка даёт (или пока не даёт) очки за прохождение."""
+    if item.get("status") != "published":
+        return "очки начисляются после публикации"
+    if item.get("ranking_status", "ranked") != "ranked" or not item.get(
+        "permanent_rank", item.get("rank")
+    ):
+        if item.get("is_temporary"):
+            return "временное место топ-5 очков не даёт"
+        if (item.get("evaluation_count") or 0) < 2:
+            return "появится после 2 оценок"
+        return "ранг ещё не присвоен"
+    if item.get("bt_rating") is None:
+        return "BT-рейтинг ещё не рассчитан"
+    return "за подтверждённое прохождение"
+
+
 def _detail_context(
     request: Request,
     item: dict,
@@ -840,8 +859,19 @@ def _detail_context(
     }
     if edit_values:
         values.update({key: edit_values[key] for key in values if key in edit_values})
+    # Награда считается по той же глобальной BT-шкале, что и очки в профиле.
+    # Максимум запрашиваем только когда карточка действительно даёт очки:
+    # для pending, unknown и чисто временных достижений он не нужен.
+    max_bt_rating = (
+        rankings_service.max_ranked_bt_rating()
+        if ranking_core.earns_points(item)
+        else None
+    )
+    points = ranking_core.completion_points(item, max_bt_rating)
     return {
         "achievement": item,
+        "completion_points": points,
+        "points_hint": _points_hint(item),
         "completers": completers,
         "is_creator": is_creator,
         "is_moderator": is_moderator,

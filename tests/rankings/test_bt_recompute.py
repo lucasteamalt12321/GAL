@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services import bt_recompute
+from app.services.ranking import recompute
 
 
 class _FakeRpc:
@@ -48,16 +48,16 @@ def test_recompute_builds_payload_from_published(monkeypatch) -> None:
         return achievements if table == "achievements" else evaluations
 
     monkeypatch.setattr(
-        bt_recompute.auth_service,
+        recompute.auth_service,
         "get_settings",
         lambda: _settings(),
     )
     monkeypatch.setattr(
-        bt_recompute.auth_service, "new_service_client", lambda: _FakeRpc(calls)
+        recompute.auth_service, "new_service_client", lambda: _FakeRpc(calls)
     )
-    monkeypatch.setattr(bt_recompute, "_fetch_all", _fetch_all)
+    monkeypatch.setattr(recompute, "_fetch_all", _fetch_all)
 
-    summary = bt_recompute.recompute_global_ratings()
+    summary = recompute.recompute_global_ratings()
     assert summary is not None
     assert summary["items"] == 2
     assert summary["replicates"] == 60
@@ -75,19 +75,19 @@ def test_recompute_builds_payload_from_published(monkeypatch) -> None:
 
 def test_recompute_skips_without_service_role(monkeypatch) -> None:
     monkeypatch.setattr(
-        bt_recompute.auth_service,
+        recompute.auth_service,
         "get_settings",
         lambda: _settings(configured=False),
     )
-    assert bt_recompute.recompute_global_ratings() is None
+    assert recompute.recompute_global_ratings() is None
 
 
 def test_try_recompute_swallows_errors(monkeypatch) -> None:
     def _boom():
         raise RuntimeError("db down")
 
-    monkeypatch.setattr(bt_recompute, "recompute_global_ratings", _boom)
-    assert bt_recompute.try_recompute_global_ratings() is False
+    monkeypatch.setattr(recompute, "recompute_global_ratings", _boom)
+    assert recompute.try_recompute_global_ratings() is False
 
 
 def _published_references() -> list[dict]:
@@ -140,7 +140,7 @@ def _patch_temporary_tables(
     def _fetch(_client, table, _select, _order):
         return tables[table]
 
-    monkeypatch.setattr(bt_recompute, "_fetch_all", _fetch)
+    monkeypatch.setattr(recompute, "_fetch_all", _fetch)
 
 
 def _moderator_vote(
@@ -159,7 +159,7 @@ def test_reference_key_uses_rank_order_before_id() -> None:
         {"id": 2, "bt_strength": 2.0, "average_position": 1.0, "rank_order": 2},
         {"id": 1, "bt_strength": 2.0, "average_position": 1.0, "rank_order": 1},
     ]
-    rows.sort(key=bt_recompute._reference_key)
+    rows.sort(key=recompute._reference_key)
     assert [row["id"] for row in rows] == [1, 2]
 
 
@@ -169,7 +169,7 @@ def test_reference_key_uses_fractional_rank_order() -> None:
         {"id": 2, "bt_strength": 2.0, "average_position": 1.0, "rank_order": 0.7},
         {"id": 1, "bt_strength": 2.0, "average_position": 1.0, "rank_order": 0.3},
     ]
-    rows.sort(key=bt_recompute._reference_key)
+    rows.sort(key=recompute._reference_key)
     assert [row["id"] for row in rows] == [1, 2]
 
 
@@ -178,7 +178,7 @@ def test_reference_key_keeps_strength_first() -> None:
         {"id": 1, "bt_strength": 1.0, "average_position": 1.0, "rank_order": 1},
         {"id": 2, "bt_strength": 2.0, "average_position": 9.0, "rank_order": 9},
     ]
-    rows.sort(key=bt_recompute._reference_key)
+    rows.sort(key=recompute._reference_key)
     assert [row["id"] for row in rows] == [2, 1]
 
 
@@ -198,7 +198,7 @@ def test_temporary_payload_midpoint_between_neighbors(monkeypatch) -> None:
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert len(payload) == 1
     row = payload[0]
@@ -210,7 +210,7 @@ def test_temporary_payload_midpoint_between_neighbors(monkeypatch) -> None:
     expected = (refs[1]["bt_strength"] + refs[2]["bt_strength"]) / 2
     assert row["strength"] == pytest.approx(expected)
     assert row["rating"] == pytest.approx(
-        bt_recompute.bradley_terry.rating_from_strength(expected), abs=1e-4
+        recompute.model.rating_from_strength(expected), abs=1e-4
     )
 
 
@@ -230,10 +230,10 @@ def test_temporary_payload_first_place_extrapolates_gap(monkeypatch) -> None:
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     leader, second = refs[0]["bt_strength"], refs[1]["bt_strength"]
-    expected = leader + max(leader - second, bt_recompute.TOP5_MIN_GAP)
+    expected = leader + max(leader - second, recompute.TOP5_MIN_GAP)
     assert payload[0]["strength"] == pytest.approx(expected)
     assert payload[0]["strength"] > leader
 
@@ -256,9 +256,9 @@ def test_temporary_payload_first_place_single_reference_uses_edge_gap(
         references=_published_references()[:1],
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
-    expected = 2.8 + bt_recompute.TOP5_EDGE_GAP
+    expected = 2.8 + recompute.TOP5_EDGE_GAP
     assert payload[0]["strength"] == pytest.approx(expected)
 
 
@@ -279,10 +279,10 @@ def test_temporary_payload_last_place_below_bottom(monkeypatch) -> None:
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     bottom, before_bottom = refs[-1]["bt_strength"], refs[-2]["bt_strength"]
-    expected = bottom - max(before_bottom - bottom, bt_recompute.TOP5_MIN_GAP)
+    expected = bottom - max(before_bottom - bottom, recompute.TOP5_MIN_GAP)
     assert payload[0]["strength"] == pytest.approx(expected)
     assert payload[0]["strength"] < bottom
 
@@ -304,7 +304,7 @@ def test_temporary_payload_uses_full_ranked_list(monkeypatch) -> None:
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     expected = (refs[4]["bt_strength"] + refs[5]["bt_strength"]) / 2
     assert payload[0]["strength"] == pytest.approx(expected)
@@ -329,7 +329,7 @@ def test_temporary_payload_empty_references_falls_back_to_bt_strength(
         references=[],
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert len(payload) == 1
     assert payload[0]["strength"] == pytest.approx(1.25)
@@ -351,7 +351,7 @@ def test_temporary_payload_empty_references_without_bt_strength(monkeypatch) -> 
         references=[],
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert len(payload) == 1
     assert payload[0]["strength"] == 0.0
@@ -384,14 +384,14 @@ def test_temporary_payload_second_candidate_sees_first_placement(monkeypatch) ->
         extra_achievements=[_temporary_achievement(), _temporary_achievement(101)],
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert [row["application_id"] for row in payload] == [6, 5]
-    first_strength = leader + max(leader - second, bt_recompute.TOP5_MIN_GAP)
+    first_strength = leader + max(leader - second, recompute.TOP5_MIN_GAP)
     assert payload[0]["strength"] == pytest.approx(first_strength)
     # Второй кандидат на месте 1 стоит над первым временным: его соседи —
     # первый временный (снизу) и постоянный #1 (второй в списке).
-    expected = first_strength + max(first_strength - leader, bt_recompute.TOP5_MIN_GAP)
+    expected = first_strength + max(first_strength - leader, recompute.TOP5_MIN_GAP)
     assert payload[1]["strength"] == pytest.approx(expected)
 
 
@@ -418,7 +418,7 @@ def test_temporary_payload_ignores_legacy_expert_votes(monkeypatch) -> None:
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert len(payload) == 1
     assert payload[0]["evaluator_count"] == 0
@@ -443,7 +443,7 @@ def test_temporary_payload_uses_proposed_position_without_votes(monkeypatch) -> 
         achievement=_temporary_achievement(),
     )
 
-    payload = bt_recompute._temporary_payload(object())
+    payload = recompute._temporary_payload(object())
 
     assert len(payload) == 1
     expected = (refs[0]["bt_strength"] + refs[1]["bt_strength"]) / 2
@@ -467,7 +467,7 @@ def test_temporary_payload_skips_third_evaluation(monkeypatch) -> None:
         achievement=achievement,
     )
 
-    assert bt_recompute._temporary_payload(object()) == []
+    assert recompute._temporary_payload(object()) == []
 
 
 def test_temporary_payload_skips_permanent_top5(monkeypatch) -> None:
@@ -491,4 +491,4 @@ def test_temporary_payload_skips_permanent_top5(monkeypatch) -> None:
         achievement=achievement,
     )
 
-    assert bt_recompute._temporary_payload(object()) == []
+    assert recompute._temporary_payload(object()) == []

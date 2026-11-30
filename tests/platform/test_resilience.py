@@ -6,7 +6,7 @@ from postgrest.exceptions import APIError
 
 from app.main import app
 from app.services import achievements as achievements_service
-from app.services import rankings as rankings_service
+from app.services.ranking import leaderboards as rankings_service
 
 client = TestClient(app)
 

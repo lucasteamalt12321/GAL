@@ -5,10 +5,10 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.services import auth as auth_service
-from app.services import bt_recompute
 from app.services import completions as completions_service
 from app.services import moderation as moderation_service
 from app.services import top5 as top5_service
+from app.services.ranking import recompute
 
 client = TestClient(app)
 
@@ -409,7 +409,7 @@ def _decision_env(monkeypatch, claims: list[dict | None]):
         decisions.append((application_id, decision, reason, estimated_position))
 
     monkeypatch.setattr(top5_service, "decide_application", _decide)
-    monkeypatch.setattr(bt_recompute, "try_recompute_global_ratings", lambda: None)
+    monkeypatch.setattr(recompute, "try_recompute_global_ratings", lambda: None)
     return request, client, decisions
 
 

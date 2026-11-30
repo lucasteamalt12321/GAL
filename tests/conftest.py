@@ -85,7 +85,7 @@ def _service_client_without_network(monkeypatch):
 def _landing_without_network(monkeypatch):
     from app import main as main_module
     from app.services import completions as completions_service
-    from app.services import rankings as rankings_service
+    from app.services.ranking import leaderboards as rankings_service
 
     monkeypatch.setattr(
         main_module.rankings_service,

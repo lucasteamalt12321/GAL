@@ -34,7 +34,7 @@ from app.routers import (
     settings as settings_router,
 )
 from app.services import auth as auth_service
-from app.services import rankings as rankings_service
+from app.services.ranking import leaderboards as rankings_service
 from app.templating import templates
 
 BASE_DIR = Path(__file__).resolve().parent

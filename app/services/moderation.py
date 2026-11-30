@@ -7,9 +7,9 @@ from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
 
 from app.services import auth as auth_service
-from app.services import bt_recompute
 from app.services import completions as completions_service
 from app.services import top5 as top5_service
+from app.services.ranking import recompute
 
 logger = logging.getLogger(__name__)
 
@@ -372,7 +372,7 @@ def decide_achievement(
         _apply_completion_evaluation(client, creator_completion_id)
 
     # Публикация/отклонение меняет состав достижений в глобальной модели.
-    bt_recompute.try_recompute_global_ratings()
+    recompute.try_recompute_global_ratings()
 
 
 def hide_achievement(request: Request, achievement_id: int, reason: str) -> None:
@@ -425,7 +425,7 @@ def hide_achievement(request: Request, achievement_id: int, reason: str) -> None
             achievement_id,
             exc_info=True,
         )
-    bt_recompute.try_recompute_global_ratings()
+    recompute.try_recompute_global_ratings()
 
 
 def decide_completion(
@@ -506,7 +506,7 @@ def decide_completion(
         )
 
     if completion_decision == "approved":
-        bt_recompute.try_recompute_global_ratings()
+        recompute.try_recompute_global_ratings()
     return warning
 
 

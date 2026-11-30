@@ -23,7 +23,7 @@ client = TestClient(app)
 AUTHOR_ID = "11111111-1111-1111-1111-111111111111"
 OTHER_ID = "22222222-2222-2222-2222-222222222222"
 
-MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
+MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
 
 
 def _user(role: str = "user", uid: str = AUTHOR_ID):
@@ -499,7 +499,7 @@ def test_rejected_achievement_closes_top5_claim(monkeypatch) -> None:
         lambda *_a: None,
     )
     monkeypatch.setattr(
-        moderation_service.bt_recompute,
+        moderation_service.recompute,
         "try_recompute_global_ratings",
         lambda: None,
     )

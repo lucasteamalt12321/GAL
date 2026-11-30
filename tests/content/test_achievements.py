@@ -103,6 +103,102 @@ def test_detail_renders(monkeypatch) -> None:
     assert "доверительный интервал" in resp.text
 
 
+def test_list_page_shows_bt_rating(monkeypatch) -> None:
+    monkeypatch.setattr(achievements_service, "list_categories", list)
+    monkeypatch.setattr(
+        achievements_service,
+        "list_achievements",
+        lambda **_: ([_sample_achievement()], 1),
+    )
+
+    resp = client.get("/achievements")
+
+    assert resp.status_code == 200
+    assert "BT-рейтинг: 1123" in resp.text
+
+
+def test_list_page_shows_no_bt_rating_placeholder(monkeypatch) -> None:
+    achievement = {**_sample_achievement(), "bt_rating": None}
+    monkeypatch.setattr(achievements_service, "list_categories", list)
+    monkeypatch.setattr(
+        achievements_service,
+        "list_achievements",
+        lambda **_: ([achievement], 1),
+    )
+
+    resp = client.get("/achievements")
+
+    assert resp.status_code == 200
+    assert "BT-рейтинг: —" in resp.text
+
+
+def test_detail_shows_completion_points(monkeypatch) -> None:
+    monkeypatch.setattr(
+        achievements_service, "get_achievement", lambda *_: _sample_achievement()
+    )
+    monkeypatch.setattr(rankings_service, "max_ranked_bt_rating", lambda: 1523.4)
+
+    resp = client.get("/achievements/1")
+
+    assert resp.status_code == 200
+    assert "Очки за прохождение" in resp.text
+    assert "100.00" in resp.text
+    assert "за подтверждённое прохождение" in resp.text
+
+
+def test_detail_points_ignore_temporary_only_place(monkeypatch) -> None:
+    item = {
+        **_sample_achievement(),
+        "rank": 3,
+        "permanent_rank": None,
+        "is_temporary": True,
+        "ranking_status": "unknown",
+        "bt_rating": None,
+    }
+    monkeypatch.setattr(achievements_service, "get_achievement", lambda *_: item)
+
+    resp = client.get("/achievements/1")
+
+    assert resp.status_code == 200
+    assert "Очки за прохождение" in resp.text
+    assert "0.00" in resp.text
+    assert "временное место топ-5 очков не даёт" in resp.text
+
+
+def test_detail_points_wait_for_second_evaluation(monkeypatch) -> None:
+    item = {
+        **_sample_achievement(),
+        "rank": None,
+        "ranking_status": "unknown",
+        "bt_rating": None,
+        "evaluation_count": 1,
+    }
+    monkeypatch.setattr(achievements_service, "get_achievement", lambda *_: item)
+
+    resp = client.get("/achievements/1")
+
+    assert resp.status_code == 200
+    assert "0.00" in resp.text
+    assert "появится после 2 оценок" in resp.text
+
+
+def test_detail_points_keep_permanent_rank_with_temporary_overlay(monkeypatch) -> None:
+    item = {
+        **_sample_achievement(),
+        "rank": 2,
+        "permanent_rank": 8,
+        "is_temporary": True,
+    }
+    monkeypatch.setattr(achievements_service, "get_achievement", lambda *_: item)
+    monkeypatch.setattr(rankings_service, "max_ranked_bt_rating", lambda: 1523.4)
+
+    resp = client.get("/achievements/1")
+
+    assert resp.status_code == 200
+    assert "100.00" in resp.text
+    assert "1000.00" not in resp.text
+
+
 def test_detail_marks_temporary_top5(monkeypatch) -> None:
     item = {**_sample_achievement(), "rank": 3, "is_temporary": True}
     monkeypatch.setattr(achievements_service, "get_achievement", lambda *_: item)

@@ -9,7 +9,7 @@
 2. модератор в общей очереди либо принимает прохождение «как сложное» (место
    1–6 выбирает сам, по умолчанию — запрошенное), либо принимает обычным
    образом, либо отказывает; связанные заявки закрываются тем же решением;
-3. ``bt_recompute`` ставит временную силу посередине между соседями выбранного
+3. ``recompute`` ставит временную силу посередине между соседями выбранного
    места, а вьюха ``public.public_achievements`` показывает топ со звёздочкой.
 
 Схема 027 всё ещё содержит таблицы экспертных приглашений, но приложение их не
@@ -26,7 +26,7 @@ from fastapi import Request
 from postgrest.exceptions import APIError
 
 from app.services import auth as auth_service
-from app.services import bt_recompute
+from app.services.ranking import recompute
 from app.services.submissions import (
     DUPLICATE_SUBMISSION_MESSAGE,
     is_duplicate_submission,
@@ -443,7 +443,7 @@ def cancel_application(request: Request, application_id: int) -> None:
         raise _db_error(exc) from exc
     if not res.data:
         raise Top5Error("Заявка не найдена или уже рассмотрена.")
-    bt_recompute.try_recompute_temporary_ratings()
+    recompute.try_recompute_temporary_ratings()
 
 
 def _read_rows(query) -> list[dict]:
@@ -721,7 +721,7 @@ def decide_application(
                 exc_info=True,
             )
 
-    bt_recompute.try_recompute_temporary_ratings()
+    recompute.try_recompute_temporary_ratings()
 
 
 def _evaluation_type(client, application_id: int, user_id) -> str:

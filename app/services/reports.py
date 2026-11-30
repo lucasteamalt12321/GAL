@@ -15,7 +15,7 @@ from fastapi import Request
 from postgrest.exceptions import APIError
 
 from app.services import auth as auth_service
-from app.services import bt_recompute
+from app.services.ranking import recompute
 from app.services.submissions import (
     DUPLICATE_SUBMISSION_MESSAGE,
     is_duplicate_submission,
@@ -190,4 +190,4 @@ def decide_report(
                     report_id,
                     exc_info=True,
                 )
-            bt_recompute.try_recompute_global_ratings()
+            recompute.try_recompute_global_ratings()

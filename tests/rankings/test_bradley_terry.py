@@ -1,6 +1,6 @@
 import random
 
-from app.services.bradley_terry import (
+from app.services.ranking.model import (
     Comparison,
     bootstrap_rounds,
     build_comparisons,

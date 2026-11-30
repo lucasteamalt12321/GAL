@@ -3,8 +3,8 @@ from fastapi import Request
 from postgrest.exceptions import APIError
 
 from app.services import auth as auth_service
-from app.services import bt_recompute
 from app.services import completions as completions_service
+from app.services.ranking import recompute
 
 EVALUATION_ERRORS = (
     APIError,
@@ -133,7 +133,7 @@ def submit(request: Request, achievement_id: int, harder_count: int) -> dict:
     if not res.data:
         raise EvaluationError("Не удалось сохранить оценку. Попробуйте ещё раз.")
     # Личная шкала изменилась -> обновляем глобальные силы Bradley–Terry.
-    bt_recompute.try_recompute_global_ratings()
+    recompute.try_recompute_global_ratings()
     return res.data[0]
 
 

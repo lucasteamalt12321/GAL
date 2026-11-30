@@ -925,7 +925,7 @@ def test_unknown_database_error_still_gets_generic_text() -> None:
 
 
 def test_all_submission_forms_explain_identical_claim_block() -> None:
-    templates = Path(__file__).resolve().parents[1] / "app" / "templates"
+    templates = Path(__file__).resolve().parents[2] / "app" / "templates"
     for name in (
         "achievements/create.html",
         "achievements/_proof_form.html",
@@ -938,7 +938,7 @@ def test_all_submission_forms_explain_identical_claim_block() -> None:
 
 
 def test_url_inputs_match_database_regex() -> None:
-    templates = Path(__file__).resolve().parents[1] / "app" / "templates"
+    templates = Path(__file__).resolve().parents[2] / "app" / "templates"
     for name in ("achievements/create.html", "achievements/_proof_form.html"):
         text = (templates / name).read_text(encoding="utf-8")
         # HTML pattern регистрозависим, поэтому схема записана символьными

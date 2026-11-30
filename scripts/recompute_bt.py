@@ -12,12 +12,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services import bt_recompute
+from app.services.ranking import recompute
 
 
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
-    summary = bt_recompute.recompute_global_ratings()
+    summary = recompute.recompute_global_ratings()
     if summary is None:
         print("Skip: service role is not configured")
         return 1

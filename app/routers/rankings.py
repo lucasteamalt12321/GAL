@@ -5,7 +5,7 @@ import math
 from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.services import rankings as rankings_service
+from app.services.ranking import leaderboards as rankings_service
 from app.templating import templates
 
 router = APIRouter(prefix="/leaderboard", tags=["leaderboard"])

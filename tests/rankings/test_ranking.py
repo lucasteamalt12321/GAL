@@ -1,6 +1,8 @@
-from app.services.ranking import (
+from app.services.ranking.core import (
     RankCandidate,
+    completion_points,
     compute_ranks,
+    earns_points,
     eligible_for_ranking,
     player_score,
 )
@@ -127,3 +129,59 @@ def test_player_score_missing_rating_or_max_is_zero() -> None:
 def test_player_score_accepts_zero_and_negative_ratings() -> None:
     assert player_score(0.0, 400.0) == 100.0
     assert player_score(-400.0, 1000.0) == 0.32
+
+
+# --- completion_points -------------------------------------------------------
+
+
+def test_completion_points_uses_permanent_ranked_rating() -> None:
+    row = {
+        "status": "published",
+        "ranking_status": "ranked",
+        "rank": 2,
+        "bt_rating": 1123.4,
+    }
+
+    assert completion_points(row, 1523.4) == 100.0
+
+
+def test_completion_points_keep_ranked_overlay_but_skip_temporary_only() -> None:
+    ranked = {
+        "status": "published",
+        "ranking_status": "ranked",
+        "rank": 1,
+        "permanent_rank": 8,
+        "is_temporary": True,
+        "bt_rating": 1123.4,
+    }
+    temporary = {
+        "status": "published",
+        "ranking_status": "unknown",
+        "rank": 1,
+        "permanent_rank": None,
+        "is_temporary": True,
+        "bt_rating": 1300.0,
+    }
+
+    assert earns_points(ranked) is True
+    assert completion_points(ranked, 1523.4) == 100.0
+    assert earns_points(temporary) is False
+    assert completion_points(temporary, 1523.4) == 0.0
+
+
+def test_completion_points_skip_unpublished_and_unranked() -> None:
+    pending = {
+        "status": "pending",
+        "ranking_status": "ranked",
+        "rank": 1,
+        "bt_rating": 1300.0,
+    }
+    unknown = {
+        "status": "published",
+        "ranking_status": "unknown",
+        "rank": None,
+        "bt_rating": 1300.0,
+    }
+
+    assert completion_points(pending, 1300.0) == 0.0
+    assert completion_points(unknown, 1300.0) == 0.0
