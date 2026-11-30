@@ -3,9 +3,19 @@
 {% block title %}{{ achievement.title }}{% endblock %}
 
 {% block content %}
-<article class="detail">
+<article class="detail" data-inline-edit>
   <div class="detail-head">
-    <h1>{{ achievement.title }}</h1>
+    <h1 data-inline-view {% if edit_open %}hidden{% endif %}>{{ achievement.title }}</h1>
+    {% if can_edit_inline %}
+      <label class="field detail-title-field" data-inline-form {% if not edit_open %}hidden{% endif %}>
+        <span class="field-label">Название</span>
+        <input type="text" form="achievement-inline-edit" name="title"
+               value="{{ edit_values.title }}" required maxlength="200">
+      </label>
+      <button type="button" class="btn" data-inline-edit-open
+              aria-expanded="{{ 'true' if edit_open else 'false' }}"
+              {% if edit_open %}hidden{% endif %}>Редактировать</button>
+    {% endif %}
     <div class="detail-badges">
       {% if achievement.category %}<span class="tag">{{ achievement.category.name }}</span>{% endif %}
       {% if achievement.status != 'published' %}
@@ -13,6 +23,19 @@
       {% endif %}
     </div>
   </div>
+
+  {% if can_edit_inline %}
+    <form id="achievement-inline-edit" method="post"
+          action="/achievements/{{ achievement.id }}/edit-inline"
+          class="stack detail-inline-form" data-inline-form {% if not edit_open %}hidden{% endif %}>
+      <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+      <input type="hidden" name="category_id" value="{{ achievement.category_id or '' }}">
+      <div class="row">
+        <button type="submit" class="btn btn-primary">Сохранить изменения</button>
+        <button type="button" class="btn" data-inline-edit-cancel>Отмена</button>
+      </div>
+    </form>
+  {% endif %}
 
   {% set bt_ci = achievement.bt_rating_se|rating_ci(
        achievement.bt_rating_ci_low,
@@ -127,18 +150,34 @@
     <p class="muted evaluation-hint">{{ eval_reason }}</p>
   {% endif %}
 
-  {% if achievement.description %}
-    <section class="prose">
+  {% if achievement.description or can_edit_inline %}
+    <section class="prose" data-inline-view {% if edit_open %}hidden{% endif %}>
       <h2>Описание</h2>
       <p>{{ achievement.description }}</p>
     </section>
+    {% if can_edit_inline %}
+      <section class="prose" data-inline-form {% if not edit_open %}hidden{% endif %}>
+        <label class="field">
+          <span class="field-label">Описание</span>
+          <textarea form="achievement-inline-edit" name="description" rows="4" maxlength="4000">{{ edit_values.description }}</textarea>
+        </label>
+      </section>
+    {% endif %}
   {% endif %}
 
-  {% if achievement.requirements %}
-    <section class="prose">
+  {% if achievement.requirements or can_edit_inline %}
+    <section class="prose" data-inline-view {% if edit_open %}hidden{% endif %}>
       <h2>Требования</h2>
       <p>{{ achievement.requirements }}</p>
     </section>
+    {% if can_edit_inline %}
+      <section class="prose" data-inline-form {% if not edit_open %}hidden{% endif %}>
+        <label class="field">
+          <span class="field-label">Требования / критерии выполнения</span>
+          <textarea form="achievement-inline-edit" name="requirements" rows="3" maxlength="4000">{{ edit_values.requirements }}</textarea>
+        </label>
+      </section>
+    {% endif %}
   {% endif %}
 
   {% if achievement.creator %}

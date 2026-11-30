@@ -23,6 +23,8 @@ ACHIEVEMENT_ERRORS = (
     PermissionError,
 )
 
+MODERATOR_ROLES = ("moderator", "admin")
+
 
 def friendly_achievement_error(exc: Exception, *, default: str) -> str:
     """Сырые ошибки PostgREST/БД не показываем пользователю.
@@ -446,6 +448,49 @@ def update_achievement(
         raise
     if not res.data:
         raise PermissionError("Достижение не найдено или уже опубликовано.")
+    return res.data[0]
+
+
+def update_achievement_as_moderator(
+    request: Request,
+    achievement_id: int,
+    *,
+    title: str,
+    description: str,
+    requirements: str,
+    category_id: int | None,
+) -> dict:
+    """Правит текст достижения любого статуса от имени модератора.
+
+    Фильтров по автору и статусу нет намеренно: RLS допускает обновление
+    модератором, а column-level гранты не дают тронуть ранжинг-поля. Роль
+    проверяется и здесь, чтобы вызов сервиса не зависел только от роутера.
+    """
+    user = request.state.user
+    if user is None or user.role not in MODERATOR_ROLES:
+        raise PermissionError("Недостаточно прав для редактирования достижения.")
+    client = auth_service.user_client_from_request(request)
+    if client is None:
+        raise PermissionError("Authentication required")
+    payload = {
+        "title": title,
+        "description": description,
+        "requirements": requirements,
+        "category_id": category_id,
+    }
+    try:
+        res = (
+            client.table("achievements")
+            .update(payload)
+            .eq("id", achievement_id)
+            .execute()
+        )
+    except APIError as exc:
+        if is_duplicate_submission(exc):
+            raise DuplicateSubmissionError(DUPLICATE_SUBMISSION_MESSAGE) from exc
+        raise
+    if not res.data:
+        raise PermissionError("Достижение не найдено.")
     return res.data[0]
 
 

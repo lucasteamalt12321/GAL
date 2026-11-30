@@ -25,6 +25,16 @@ LIST_INFO_MESSAGES = {
     "deleted": "Достижение удалено.",
 }
 
+DETAIL_INFO_MESSAGES = {
+    "submitted": "Доказательство отправлено на модерацию.",
+    "submitted_top5": "Доказательство и заявка в топ-5 отправлены на модерацию.",
+    "evaluated": "Оценка сохранена.",
+    "updated": "Изменения сохранены и отправлены на модерацию.",
+    "moderator-updated": "Изменения сохранены модератором.",
+    "report-submitted": "Жалоба отправлена. Модератор её рассмотрит.",
+    "hidden": "Достижение скрыто из каталога и рейтинга.",
+}
+
 
 def _parse_category_id(raw: str) -> int | None:
     raw = (raw or "").strip()
@@ -559,6 +569,69 @@ def edit(
 
 
 @router.post(
+    "/{achievement_id}/edit-inline",
+    response_class=HTMLResponse,
+    include_in_schema=False,
+)
+def edit_inline(
+    request: Request,
+    achievement_id: int,
+    title: str = Form(""),
+    description: str = Form(""),
+    requirements: str = Form(""),
+    category_id: str = Form(""),
+) -> HTMLResponse:
+    """Inline-правка текста достижения модератором со страницы карточки."""
+    user = request.state.user
+    if user is None:
+        return RedirectResponse(LOGIN_URL, status_code=303)
+    if user.role not in ("moderator", "admin"):
+        raise HTTPException(status_code=403, detail="Moderator role required")
+    item = achievements_service.get_achievement(request, achievement_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Achievement not found")
+
+    values = {
+        "title": title.strip(),
+        "description": description.strip(),
+        "requirements": requirements.strip(),
+    }
+    field_error = _validate_fields(
+        values["title"], values["description"], values["requirements"]
+    )
+    if field_error:
+        return _render_detail(
+            request,
+            item,
+            error=field_error,
+            edit_open=True,
+            edit_values=values,
+        )
+    try:
+        achievements_service.update_achievement_as_moderator(
+            request,
+            achievement_id,
+            title=values["title"],
+            description=values["description"],
+            requirements=values["requirements"],
+            category_id=_parse_category_id(category_id),
+        )
+    except achievements_service.ACHIEVEMENT_ERRORS as exc:
+        return _render_detail(
+            request,
+            item,
+            error=achievements_service.friendly_achievement_error(
+                exc, default="Не удалось сохранить изменения."
+            ),
+            edit_open=True,
+            edit_values=values,
+        )
+    return RedirectResponse(
+        f"/achievements/{achievement_id}?info=moderator-updated", status_code=303
+    )
+
+
+@router.post(
     "/{achievement_id}/complete",
     response_class=HTMLResponse,
     include_in_schema=False,
@@ -691,16 +764,16 @@ def _require_own_pending(request: Request, item: dict) -> None:
         raise HTTPException(status_code=403, detail="Achievement is not editable")
 
 
-@router.get("/{achievement_id}", response_class=HTMLResponse, include_in_schema=False)
-def detail(
+def _detail_context(
     request: Request,
-    achievement_id: int,
+    item: dict,
+    *,
     error: str | None = None,
     info: str | None = None,
-) -> HTMLResponse:
-    item = achievements_service.get_achievement(request, achievement_id)
-    if item is None:
-        raise HTTPException(status_code=404, detail="Achievement not found")
+    edit_open: bool = False,
+    edit_values: dict | None = None,
+) -> dict:
+    achievement_id = item["id"]
     user = request.state.user
     is_creator = user is not None and str(user.id) == str(item["creator_id"])
     is_moderator = user is not None and user.role in ("moderator", "admin")
@@ -730,14 +803,6 @@ def detail(
             or (is_creator and item["status"] == "pending")
         )
     )
-    info_messages = {
-        "submitted": "Доказательство отправлено на модерацию.",
-        "submitted_top5": "Доказательство и заявка в топ-5 отправлены на модерацию.",
-        "evaluated": "Оценка сохранена.",
-        "updated": "Изменения сохранены и отправлены на модерацию.",
-        "report-submitted": "Жалоба отправлена. Модератор её рассмотрит.",
-        "hidden": "Достижение скрыто из каталога и рейтинга.",
-    }
     rejection_reason = None
     if own_completion is not None and own_completion.get("status") == "rejected":
         rejection_reason = completions_service.get_rejection_reason(
@@ -768,32 +833,63 @@ def detail(
         else []
     )
     top5_context = top5_service.application_context(request, item)
+    values = {
+        "title": item.get("title") or "",
+        "description": item.get("description") or "",
+        "requirements": item.get("requirements") or "",
+    }
+    if edit_values:
+        values.update({key: edit_values[key] for key in values if key in edit_values})
+    return {
+        "achievement": item,
+        "completers": completers,
+        "is_creator": is_creator,
+        "is_moderator": is_moderator,
+        "can_edit": is_creator and item["status"] == "pending",
+        "can_edit_inline": is_moderator,
+        "edit_open": bool(edit_open and is_moderator),
+        "edit_values": values,
+        "can_hide": is_moderator and item["status"] == "published",
+        "own_completion": own_completion,
+        "proofs": proof_views,
+        "can_submit": can_submit,
+        "rejection_reason": rejection_reason,
+        "difficulty_scale": difficulty_scale,
+        "difficulty_label": difficulty_label,
+        "harder_count": existing_harder_count,
+        "my_evaluation": my_evaluation,
+        "can_evaluate": can_evaluate,
+        "eval_reason": eval_reason,
+        "max_attachment_bytes": completions_service.MAX_ATTACHMENT_BYTES,
+        "max_files_per_completion": completions_service.MAX_FILES_PER_COMPLETION,
+        "max_comment_length": completions_service.MAX_COMMENT_LENGTH,
+        "top5_context": top5_context,
+        "top5_claim_allowed": can_submit and top5_context["can_claim"],
+        "error": error,
+        "info": DETAIL_INFO_MESSAGES.get(info, info),
+    }
+
+
+def _render_detail(
+    request: Request,
+    item: dict,
+    **kwargs,
+) -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="achievements/detail.html",
-        context={
-            "achievement": item,
-            "completers": completers,
-            "is_creator": is_creator,
-            "is_moderator": is_moderator,
-            "can_edit": is_creator and item["status"] == "pending",
-            "can_hide": is_moderator and item["status"] == "published",
-            "own_completion": own_completion,
-            "proofs": proof_views,
-            "can_submit": can_submit,
-            "rejection_reason": rejection_reason,
-            "difficulty_scale": difficulty_scale,
-            "difficulty_label": difficulty_label,
-            "harder_count": existing_harder_count,
-            "my_evaluation": my_evaluation,
-            "can_evaluate": can_evaluate,
-            "eval_reason": eval_reason,
-            "max_attachment_bytes": completions_service.MAX_ATTACHMENT_BYTES,
-            "max_files_per_completion": completions_service.MAX_FILES_PER_COMPLETION,
-            "max_comment_length": completions_service.MAX_COMMENT_LENGTH,
-            "top5_context": top5_context,
-            "top5_claim_allowed": can_submit and top5_context["can_claim"],
-            "error": error,
-            "info": info_messages.get(info, info),
-        },
+        context=_detail_context(request, item, **kwargs),
     )
+
+
+@router.get("/{achievement_id}", response_class=HTMLResponse, include_in_schema=False)
+def detail(
+    request: Request,
+    achievement_id: int,
+    error: str | None = None,
+    info: str | None = None,
+) -> HTMLResponse:
+    item = achievements_service.get_achievement(request, achievement_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Achievement not found")
+    return _render_detail(request, item, error=error, info=info)

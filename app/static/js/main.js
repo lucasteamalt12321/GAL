@@ -181,6 +181,32 @@
     });
   }
 
+  function initInlineEdit() {
+    document.querySelectorAll("[data-inline-edit]").forEach(function (root) {
+      var open = root.querySelector("[data-inline-edit-open]");
+      var cancel = root.querySelector("[data-inline-edit-cancel]");
+      var views = root.querySelectorAll("[data-inline-view]");
+      var forms = root.querySelectorAll("[data-inline-form]");
+      if (!open || !views.length || !forms.length) return;
+
+      function setEditing(editing) {
+        views.forEach(function (el) { el.hidden = editing; });
+        forms.forEach(function (el) { el.hidden = !editing; });
+        open.hidden = editing;
+        open.setAttribute("aria-expanded", editing ? "true" : "false");
+        if (editing) {
+          var title = root.querySelector('input[name="title"]');
+          if (title) title.focus();
+        }
+      }
+
+      open.addEventListener("click", function () { setEditing(true); });
+      if (cancel) {
+        cancel.addEventListener("click", function () { setEditing(false); });
+      }
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", function () {
     initNav();
     initFileSizeChecks();
@@ -188,5 +214,6 @@
     initReloadButtons();
     initScalePickers();
     initTop5ClaimToggle();
+    initInlineEdit();
   });
 })();
