@@ -1,144 +1,247 @@
-"""Supabase-py compatibility shim backed by Appwrite Databases.
+"""Supabase-py совместимый адаптер поверх Appwrite Databases.
 
-This is a pragmatic migration layer: it covers the query-builder patterns used by
-GAL services (table select/insert/update/delete, basic filters, rpc/storage stubs).
-It is not a full PostgREST emulator; complex RPC/business logic should be moved to
-Appwrite Functions or Python services during follow-up migration.
+Слой используется во время перехода GAL с Supabase на self-hosted Appwrite:
+сервисы продолжают вызывать ``client.table(...).select(...)`` / ``.rpc()`` /
+``.storage.from_()`` / ``.auth``, а адаптер переводит эти вызовы в SDK Appwrite.
+
+Ограничения:
+* Appwrite не имеет SQL-транзакций и RLS — права проверяются серверным кодом;
+* SQL-RPC и триггеры перенесены в :mod:`app.services.rpc`;
+* вьюха ``public_achievements`` материализуется в Python по правилам миграции 027;
+* ``ilike`` и some-фильтры применяются на клиенте (данные GAL небольшие).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any
 
 from app.config import get_settings
-from app.database.appwrite import bucket_id, database_id, get_databases, get_storage
+from app.database.appwrite import (
+    bucket_id,
+    database_id,
+    get_appwrite_client,
+    get_databases,
+)
+from app.database.results import ExecResult
+
+logger = logging.getLogger(__name__)
 
 try:
-    from appwrite.query import Query
     from appwrite.exception import AppwriteException
     from appwrite.id import ID
-except Exception:  # pragma: no cover
-    Query = None
-    AppwriteException = Exception
-    ID = None
+    from appwrite.input_file import InputFile
+    from appwrite.query import Query
+except ImportError:  # pragma: no cover - SDK может отсутствовать в окружении
+    AppwriteException = Exception  # type: ignore[assignment,misc]
+    ID = None  # type: ignore[assignment]
+    InputFile = None  # type: ignore[assignment]
+    Query = None  # type: ignore[assignment]
+
+__all__ = [
+    "AppwriteCompatClient",
+    "ExecResult",
+    "file_id_for_path",
+    "new_appwrite_compat_client",
+]
+
+
+VIEW_NAME = "public_achievements"
+COUNTER_COLLECTION = "id_counters"
+
+_RELATION_RE = re.compile(
+    r"(?:(?P<alias>[A-Za-z_]\w*)\s*:\s*)?"
+    r"(?P<table>[A-Za-z_]\w*)"
+    r"(?:\s*!\s*[^(),]+)?"
+    r"\s*\((?P<cols>[^)]*)\)"
+)
+_NULL_LIKE = frozenset({"null", "none", ""})
+
+# (коллекция, поле ребёнка, поле родителя, список)
+_RELATIONS: dict[str, tuple[str, str, str, bool]] = {
+    "category": ("categories", "id", "category_id", False),
+    "creator": ("profiles", "id", "creator_id", False),
+    "user": ("profiles", "id", "user_id", False),
+    "applicant": ("profiles", "id", "applicant_id", False),
+    "moderator": ("profiles", "id", "moderator_id", False),
+    "evaluator": ("profiles", "id", "evaluator_id", False),
+    "achievement": ("achievements", "id", "achievement_id", False),
+    "completion": ("achievement_completions", "id", "completion_id", False),
+    "proofs": ("proofs", "completion_id", "id", True),
+    "evaluations": ("evaluations", "achievement_id", "id", True),
+}
+
+# Поля, которые PostgREST отдаёт как вложенные объекты прямо в вьюхе.
+_VIEW_EMBEDS = frozenset({"category", "creator"})
+
+
+def file_id_for_path(path: str) -> str:
+    """Детерминированный Appwrite-safe fileId (ровно 36 символов)."""
+    return "f_" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:35]
 
 
 @dataclass
-class ExecResult:
-    data: Any
-    count: int | None = None
+class _Filter:
+    kind: str
+    field: str
+    value: Any
+
+
+class _NotProxy:
+    def __init__(self, query: _TableQuery):
+        self._query = query
+
+    def is_(self, field: str, value: Any) -> _TableQuery:
+        self._query._filters.append(_Filter("not_is", field, value))
+        return self._query
+
+    def eq(self, field: str, value: Any) -> _TableQuery:
+        self._query._filters.append(_Filter("neq", field, value))
+        return self._query
 
 
 class _TableQuery:
-    def __init__(self, client: "AppwriteCompatClient", table: str):
+    """Минимальный query-builder, совместимый с supabase-py."""
+
+    def __init__(self, client: AppwriteCompatClient, table: str):
         self.client = client
         self.table = table
         self._op = "select"
         self._select = "*"
-        self._filters: list[Any] = []
-        self._orders: list[Any] = []
+        self._filters: list[_Filter] = []
+        self._orders: list[tuple[str, bool, bool | None]] = []
         self._limit: int | None = None
         self._offset: int | None = None
         self._payload: Any = None
+        self._on_conflict: str | None = None
         self._maybe_single = False
         self._single = False
         self._count: str | None = None
 
-    # Query builder API
-    def select(self, fields: str = "*", count: str | None = None):
-        self._op = "select" if self._op == "select" else self._op
+    def select(self, fields: str = "*", count: str | None = None) -> _TableQuery:
         self._select = fields
         self._count = count
+        if self._op == "select":
+            return self
+        self._op = "select"
         return self
 
-    def eq(self, field: str, value: Any):
-        self._filters.append(("eq", field, value))
+    def eq(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("eq", field, value))
         return self
 
-    def neq(self, field: str, value: Any):
-        self._filters.append(("neq", field, value))
+    def neq(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("neq", field, value))
         return self
 
-    def in_(self, field: str, values: list[Any]):
-        self._filters.append(("in", field, values))
+    def in_(self, field: str, values: list[Any]) -> _TableQuery:
+        self._filters.append(_Filter("in", field, list(values)))
         return self
 
-    def ilike(self, field: str, pattern: str):
-        self._filters.append(("ilike", field, pattern))
+    def ilike(self, field: str, pattern: str) -> _TableQuery:
+        self._filters.append(_Filter("ilike", field, pattern))
         return self
 
-    def is_(self, field: str, value: Any):
-        self._filters.append(("is", field, value))
+    def is_(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("is", field, value))
         return self
 
-    def not_(self):
+    def gte(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("gte", field, value))
+        return self
+
+    def gt(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("gt", field, value))
+        return self
+
+    def lte(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("lte", field, value))
+        return self
+
+    def lt(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("lt", field, value))
+        return self
+
+    def contains(self, field: str, value: Any) -> _TableQuery:
+        self._filters.append(_Filter("contains", field, value))
+        return self
+
+    def not_(self) -> _NotProxy:
         return _NotProxy(self)
 
-    def order(self, field: str, desc: bool = False):
-        self._orders.append((field, desc))
+    def order(
+        self,
+        field: str,
+        desc: bool = False,
+        nullsfirst: bool | None = None,
+        **_kwargs: Any,
+    ) -> _TableQuery:
+        self._orders.append((field, bool(desc), nullsfirst))
         return self
 
-    def limit(self, n: int):
-        self._limit = n
+    def limit(self, n: int) -> _TableQuery:
+        self._limit = int(n)
         return self
 
-    def range(self, start: int, end: int):
-        self._offset = start
-        self._limit = end - start + 1
+    def range(self, start: int, end: int) -> _TableQuery:
+        self._offset = int(start)
+        self._limit = int(end) - int(start) + 1
         return self
 
-    def maybe_single(self):
+    def maybe_single(self) -> _TableQuery:
         self._maybe_single = True
         self._limit = 1
         return self
 
-    def single(self):
+    def single(self) -> _TableQuery:
         self._single = True
         self._limit = 1
         return self
 
-    def insert(self, payload: Any):
+    def insert(self, payload: Any) -> _TableQuery:
         self._op = "insert"
         self._payload = payload
         return self
 
-    def update(self, payload: Any):
+    def update(self, payload: Any) -> _TableQuery:
         self._op = "update"
         self._payload = payload
         return self
 
-    def delete(self):
+    def delete(self) -> _TableQuery:
         self._op = "delete"
         return self
 
-    def upsert(self, payload: Any, **_kwargs):
+    def upsert(
+        self, payload: Any, on_conflict: str | None = None, **_kwargs: Any
+    ) -> _TableQuery:
         self._op = "upsert"
         self._payload = payload
+        self._on_conflict = on_conflict
         return self
 
     def execute(self) -> ExecResult:
         return self.client._execute(self)
 
+    def __await__(self):  # pragma: no cover - serвисы используют sync API
+        async def _result() -> ExecResult:
+            return self.execute()
 
-class _NotProxy:
-    def __init__(self, q: _TableQuery):
-        self.q = q
-
-    def is_(self, field: str, value: Any):
-        self.q._filters.append(("not_is", field, value))
-        return self.q
-
-    def eq(self, field: str, value: Any):
-        self.q._filters.append(("neq", field, value))
-        return self.q
+        return _result().__await__()
 
 
 class _RPCQuery:
-    def __init__(self, client: "AppwriteCompatClient", name: str, params: dict[str, Any] | None):
+    def __init__(
+        self, client: AppwriteCompatClient, name: str, params: dict[str, Any] | None
+    ):
         self.client = client
         self.name = name
         self.params = params or {}
@@ -146,55 +249,79 @@ class _RPCQuery:
     def execute(self) -> ExecResult:
         return self.client._execute_rpc(self.name, self.params)
 
+    def __await__(self):  # pragma: no cover
+        async def _result() -> ExecResult:
+            return self.execute()
+
+        return _result().__await__()
+
 
 class _StorageBucket:
-    def __init__(self, client: "AppwriteCompatClient", bucket: str):
-        self.client = client
-        self.bucket = bucket
+    """Замена ``client.storage.from_('proofs')`` на Appwrite Storage."""
 
-    def create_signed_url(self, path: str, expires_in: int) -> dict[str, Any]:
-        # Appwrite storage uses file view/download URLs; for private bucket we return
-        # a view URL with project key context handled by server-side proxy in follow-up.
-        # Keep shape compatible with supabase-py: {"signedURL": ...}
+    def __init__(self, client: AppwriteCompatClient, bucket: str):
+        self.client = client
+        self.bucket = bucket or bucket_id()
+
+    def create_signed_url(self, path: str, expires_in: int = 3600) -> dict[str, str]:
+        # Приватный бакет: наружу отдаём внутренний путь, который подписывает
+        # серверный прокси /storage/proofs/{path}. API-ключ в URL не попадает.
+        import hashlib
+        import hmac
+        import time
+        from urllib.parse import quote
+
         settings = get_settings()
-        url = f"{settings.appwrite_endpoint}/storage/buckets/{self.bucket}/files/{_file_id(path)}/view?project={settings.appwrite_project_id}"
+        expires = int(time.time()) + int(expires_in)
+        signature = hmac.new(
+            settings.appwrite_key.encode("utf-8"),
+            f"{path}:{expires}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()[:32]
+        base = settings.app_url.rstrip("/")
+        url = (
+            f"{base}/storage/proofs/{quote(path, safe='/')}"
+            f"?expires={expires}&sig={signature}"
+        )
         return {"signedURL": url, "signedUrl": url}
 
-    def upload(self, path: str, content: bytes, file_options: dict[str, Any] | None = None):
-        storage = get_storage()
-        file_id = _file_id(path)
-        # Appwrite SDK expects InputFile; defer to bytes upload via create_file.
-        from appwrite.input_file import InputFile
+    def get_public_url(self, path: str) -> str:
+        return self.create_signed_url(path)["signedURL"]
 
-        input_file = InputFile.from_bytes(content, filename=path.rsplit("/", 1)[-1], mime_type=(file_options or {}).get("content-type"))
-        try:
-            return storage.create_file(self.bucket, file_id, input_file)
-        except Exception:
-            # Fallback: if ID exists, replace
-            try:
-                storage.delete_file(self.bucket, file_id)
-            except Exception:
-                pass
-            return storage.create_file(self.bucket, file_id, input_file)
+    def upload(
+        self,
+        path: str,
+        content: bytes,
+        file_options: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        from app.services.storage_appwrite import upload_file
 
-    def remove(self, paths: list[str]):
-        storage = get_storage()
-        out = []
-        for p in paths:
+        return upload_file(
+            path,
+            content,
+            (file_options or {}).get("content-type"),
+        )
+
+    def remove(self, paths: list[str]) -> list[dict[str, Any]]:
+        from app.services.storage_appwrite import AppwriteStorageError, remove_file
+
+        out: list[dict[str, Any]] = []
+        for path in paths:
             try:
-                storage.delete_file(self.bucket, _file_id(p))
-                out.append({"path": p})
-            except Exception:
-                out.append({"path": p, "error": "not_found"})
+                remove_file(path)
+                out.append({"path": path})
+            except AppwriteStorageError as exc:
+                out.append({"path": path, "error": str(exc)[:200]})
         return out
 
     def download(self, path: str) -> bytes:
-        storage = get_storage()
-        return storage.get_file_download(self.bucket, _file_id(path))
+        from app.services.storage_appwrite import download_file
+
+        return download_file(path)
 
 
 class _StorageCompat:
-    def __init__(self, client: "AppwriteCompatClient"):
+    def __init__(self, client: AppwriteCompatClient):
         self.client = client
 
     def from_(self, bucket: str) -> _StorageBucket:
@@ -202,35 +329,66 @@ class _StorageCompat:
 
 
 class _AuthCompat:
-    """Minimal auth compat. Full auth migration requires Appwrite Auth integration."""
+    """Передача Auth-вызовов в Appwrite Accounts/Users API."""
 
-    def __init__(self, client: "AppwriteCompatClient"):
+    def __init__(self, client: AppwriteCompatClient):
         self.client = client
         self.admin = self
 
-    def get_user(self, jwt: str | None = None):
-        raise NotImplementedError("Appwrite auth compat: get_user not yet wired; keep AUTH_BACKEND=supabase during phased migration")
+    def get_user(self, jwt: str | None = None) -> dict[str, Any]:
+        from app.services.auth_appwrite import get_user
 
-    def get_user_by_id(self, uid: str):
-        raise NotImplementedError("Appwrite auth compat: admin.get_user_by_id not yet wired")
+        return get_user(jwt or self.client.access_token or "")
 
-    def sign_in_with_password(self, creds: dict[str, Any]):
-        raise NotImplementedError("Appwrite auth compat: sign_in_with_password not yet wired")
+    def get_user_by_id(self, uid: str) -> dict[str, Any]:
+        from app.services.auth_appwrite import get_user_by_id
 
-    def sign_up(self, creds: dict[str, Any]):
-        raise NotImplementedError("Appwrite auth compat: sign_up not yet wired")
+        return get_user_by_id(uid)
 
-    def sign_out(self):
+    def sign_in_with_password(self, credentials: dict[str, Any]) -> dict[str, Any]:
+        from app.services.auth_appwrite import sign_in_with_password
+
+        return sign_in_with_password(
+            credentials["email"],
+            credentials["password"],
+        )
+
+    def sign_up(self, credentials: dict[str, Any]) -> dict[str, Any]:
+        from app.services.auth_appwrite import sign_up
+
+        options = credentials.get("options") or {}
+        return sign_up(
+            credentials["email"],
+            credentials["password"],
+            options.get("data"),
+        )
+
+    def sign_out(self) -> None:
         return None
 
-    def set_session(self, access_token: str, refresh_token: str):
+    def set_session(self, access_token: str, refresh_token: str) -> None:
         self.client.access_token = access_token
         self.client.refresh_token = refresh_token
-        return None
+
+    def reset_password_for_email(
+        self, email: str, redirect_to: str | None = None
+    ) -> None:
+        from app.services.auth_appwrite import reset_password_for_email
+
+        reset_password_for_email(email, redirect_to)
+
+    def update_user(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        from app.services.auth_appwrite import update_password
+
+        if "password" not in attrs:
+            raise NotImplementedError(
+                "update_user supports only password in Appwrite compat"
+            )
+        return update_password(self.client.access_token or "", attrs["password"])
 
 
 class AppwriteCompatClient:
-    def __init__(self):
+    def __init__(self) -> None:
         self.access_token: str | None = None
         self.refresh_token: str | None = None
         self.storage = _StorageCompat(self)
@@ -242,197 +400,528 @@ class AppwriteCompatClient:
     def rpc(self, name: str, params: dict[str, Any] | None = None) -> _RPCQuery:
         return _RPCQuery(self, name, params)
 
-    # --- internals ---
+    # ------------------------------------------------------------------ execute
+    def _execute(self, query: _TableQuery) -> ExecResult:
+        if query._op == "insert":
+            return self._execute_insert(query)
+        if query._op == "update":
+            return self._execute_update(query)
+        if query._op == "delete":
+            return self._execute_delete(query)
+        if query._op == "upsert":
+            return self._execute_upsert(query)
+        return self._execute_select(query)
+
     def _collection(self, table: str) -> str:
-        # public_achievements view maps to achievements collection for read compat
-        if table == "public_achievements":
+        if table == VIEW_NAME:
             return "achievements"
         return table
 
-    def _execute(self, q: _TableQuery) -> ExecResult:
-        db = database_id()
-        coll = self._collection(q.table)
+    @staticmethod
+    def _rows(payload: Any) -> tuple[list[dict[str, Any]], bool]:
+        if isinstance(payload, list):
+            return [dict(row) for row in payload], True
+        return [dict(payload)], False
+
+    def _execute_insert(self, query: _TableQuery) -> ExecResult:
         databases = get_databases()
+        db = database_id()
+        coll = self._collection(query.table)
+        rows, many = self._rows(query._payload)
+        created = [
+            self._insert_one(databases, db, coll, row, query.table) for row in rows
+        ]
+        return ExecResult(created if many else (created[0] if created else None))
 
-        if q._op == "insert":
-            rows = q._payload if isinstance(q._payload, list) else [q._payload]
-            out = [self._insert_one(databases, db, coll, row) for row in rows]
-            return ExecResult(out if isinstance(q._payload, list) else out)
+    def _execute_update(self, query: _TableQuery) -> ExecResult:
+        databases = get_databases()
+        db = database_id()
+        coll = self._collection(query.table)
+        docs = self._fetch_documents(databases, db, coll, query)
+        out: list[dict[str, Any]] = []
+        for doc in docs:
+            updated = databases.update_document(
+                db, coll, doc["$id"], data=dict(query._payload or {})
+            )
+            out.append(self._doc_to_row(updated, query.table))
+        return ExecResult(out)
 
-        if q._op in {"update", "delete"}:
-            docs = self._select_docs(databases, db, coll, q)
-            out = []
-            for doc in docs:
-                doc_id = doc["$id"]
-                if q._op == "delete":
-                    databases.delete_document(db, coll, doc_id)
-                    out.append(self._doc_to_row(doc))
-                else:
-                    updated = databases.update_document(db, coll, doc_id, data=q._payload or {})
-                    out.append(self._doc_to_row(updated))
-            return ExecResult(out)
+    def _execute_delete(self, query: _TableQuery) -> ExecResult:
+        databases = get_databases()
+        db = database_id()
+        coll = self._collection(query.table)
+        docs = self._fetch_documents(databases, db, coll, query)
+        out: list[dict[str, Any]] = []
+        for doc in docs:
+            databases.delete_document(db, coll, doc["$id"])
+            out.append(self._doc_to_row(doc, query.table))
+        return ExecResult(out)
 
-        if q._op == "upsert":
-            # Simple upsert: try create, fallback update by $id
-            payload = q._payload
-            rows = payload if isinstance(payload, list) else [payload]
-            out = []
-            for row in rows:
-                doc_id = row.get("$id") or row.get("id") or row.get(f"{coll[:-1]}_id") or ID.unique()
-                doc_id = str(doc_id)[:36]
-                try:
-                    created = databases.create_document(db, coll, doc_id, data=row)
-                    out.append(self._doc_to_row(created))
-                except Exception:
-                    updated = databases.update_document(db, coll, doc_id, data=row)
-                    out.append(self._doc_to_row(updated))
-            return ExecResult(out if isinstance(payload, list) else out)
+    def _execute_upsert(self, query: _TableQuery) -> ExecResult:
+        databases = get_databases()
+        db = database_id()
+        coll = self._collection(query.table)
+        rows, many = self._rows(query._payload)
+        conflict_fields = [
+            f.strip() for f in (query._on_conflict or "").split(",") if f.strip()
+        ]
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            existing = None
+            for field in conflict_fields:
+                if field in row:
+                    found = databases.list_documents(
+                        db,
+                        coll,
+                        queries=[Query.equal(field, [row[field]]), Query.limit(1)],
+                    ).get("documents", [])
+                    if found:
+                        existing = found[0]
+                        break
+            if existing is None and "id" in row:
+                found = databases.list_documents(
+                    db,
+                    coll,
+                    queries=[Query.equal("id", [row["id"]]), Query.limit(1)],
+                ).get("documents", [])
+                existing = found[0] if found else None
+            if existing is not None:
+                updated = databases.update_document(
+                    db, coll, existing["$id"], data=self._sanitize(row)
+                )
+                out.append(self._doc_to_row(updated, query.table))
+            else:
+                out.append(self._insert_one(databases, db, coll, row, query.table))
+        return ExecResult(out if many else (out[0] if out else None))
 
-        # select
-        docs = self._select_docs(databases, db, coll, q)
-        rows = [self._doc_to_row(d) for d in docs]
-        count = len(rows) if q._count else None
-        if q._maybe_single:
+    def _execute_select(self, query: _TableQuery) -> ExecResult:
+        databases = get_databases()
+        db = database_id()
+        coll = self._collection(query.table)
+        is_view = query.table == VIEW_NAME
+
+        if is_view:
+            docs = self._fetch_documents(
+                databases, db, coll, query, server_filters=False
+            )
+            rows = [self._enrich_view_row(row, databases, db) for row in docs]
+            rows = self._filter_client_side(rows, query._filters)
+            rows = self._sort_client_side(rows, query._orders)
+            count = len(rows) if query._count else None
+            rows = self._paginate(rows, query)
+        else:
+            docs = self._fetch_documents(databases, db, coll, query)
+            rows = [self._doc_to_row(doc, query.table) for doc in docs]
+            rows = self._filter_client_side(rows, query._filters)
+            if self._has_client_filters(query._filters):
+                rows = self._sort_client_side(rows, query._orders)
+                count = len(rows) if query._count else None
+                rows = self._paginate(rows, query)
+            else:
+                count = None
+                if query._count:
+                    count = self._count_documents(databases, db, coll, query)
+            rows = self._attach_relations(rows, query._select, databases, db)
+
+        if query._maybe_single:
             return ExecResult(rows[0] if rows else None, count)
-        if q._single:
+        if query._single:
             if not rows:
-                raise Exception("Single row not found")
+                raise LookupError("Строка не найдена")
             return ExecResult(rows[0], count)
         return ExecResult(rows, count)
 
-    def _select_docs(self, databases, db: str, coll: str, q: _TableQuery) -> list[dict[str, Any]]:
-        queries: list[str] = []
-        for f in q._filters:
-            kind = f[0]
-            if kind == "eq":
-                queries.append(Query.equal(self._field(coll, f[1]), [f[2]]))
-            elif kind == "neq":
-                queries.append(Query.not_equal(self._field(coll, f[1]), [f[2]]))
-            elif kind == "in":
-                queries.append(Query.equal(self._field(coll, f[1]), list(f[2])))
-            elif kind == "ilike":
-                # Appwrite has search/contains; ilike %x% -> contains
-                pat = str(f[2]).strip("%")
-                queries.append(Query.contains(self._field(coll, f[1]), [pat]))
-            elif kind == "is":
-                if f[2] is None:
-                    queries.append(Query.is_null(self._field(coll, f[1])))
-            elif kind == "not_is":
-                if f[2] is None:
-                    queries.append(Query.is_not_null(self._field(coll, f[1])))
-        for field, desc in q._orders:
-            queries.append(Query.order_desc(self._field(coll, field)) if desc else Query.order_asc(self._field(coll, field)))
-        if q._limit is not None:
-            queries.append(Query.limit(q._limit))
-        if q._offset is not None:
-            queries.append(Query.offset(q._offset))
-        res = databases.list_documents(db, coll, queries=queries)
-        docs = res.get("documents", []) if isinstance(res, dict) else getattr(res, "documents", [])
-        # Normalize to dicts
-        out = []
-        for d in docs:
-            if isinstance(d, dict):
-                out.append(d)
-            else:
-                out.append(dict(d))
-        return out
-
-    def _field(self, coll: str, field: str) -> str:
-        # Map common PK names to migration attributes
-        pk_map = {
-            "profiles": "user_id",
-            "categories": "category_id",
-            "achievements": "achievement_id",
-            "achievement_completions": "completion_id",
-            "proofs": "proof_id",
-            "evaluations": "evaluation_id",
-            "moderation_reviews": "review_id",
-            "reports": "report_id",
-            "external_identities": "identity_id",
-            "top5_applications": "application_id",
-            "top5_evaluations": "evaluation_id",
-            "top5_expert_requests": "request_id",
-            "top5_events": "event_id",
-            "submission_fingerprints": "fingerprint_id",
-        }
-        if field == "id" and coll in pk_map:
-            return pk_map[coll]
-        return field
-
-    def _doc_to_row(self, doc: dict[str, Any]) -> dict[str, Any]:
-        row = dict(doc)
-        # reverse-map id attr to id for compatibility
-        coll = None
-        # not known here; best-effort: if *_id attr exists and id missing, copy
-        for k, v in list(row.items()):
-            if k.endswith("_id") and k not in {"user_id", "creator_id", "category_id", "achievement_id", "completion_id", "reporter_id", "moderator_id", "resolved_by", "applicant_id", "actor_id", "expert_id"}:
-                # heuristic: primary *_id like achievement_id -> id
-                pass
-        # generic mapping by known names
-        pk_attrs = ["achievement_id", "completion_id", "proof_id", "evaluation_id", "review_id", "report_id", "identity_id", "application_id", "request_id", "event_id", "fingerprint_id", "category_id"]
-        if "id" not in row:
-            for pk in pk_attrs:
-                if pk in row and isinstance(row[pk], int):
-                    row["id"] = row[pk]
-                    break
-        # profile id
-        if "user_id" in row and "id" not in row:
-            row["id"] = row["user_id"]
-        # strip Appwrite metadata noise? keep it harmless
-        return row
-
-    def _insert_one(self, databases, db: str, coll: str, row: dict[str, Any]) -> dict[str, Any]:
-        data = dict(row)
-        # pick document id
-        pk_guess = data.get("id") or data.get("user_id") or data.get("code") or data.get("token") or data.get("achievement_id")
-        doc_id = str(pk_guess)[:36] if pk_guess else ID.unique()
-        # map id -> id_attr if needed
-        mapped = self._map_row_to_doc(coll, data)
-        created = databases.create_document(db, coll, doc_id, data=mapped)
-        return self._doc_to_row(created)
-
-    def _map_row_to_doc(self, coll: str, row: dict[str, Any]) -> dict[str, Any]:
-        data = dict(row)
-        pk_map = {
-            "profiles": "user_id",
-            "categories": "category_id",
-            "achievements": "achievement_id",
-            "achievement_completions": "completion_id",
-            "proofs": "proof_id",
-            "evaluations": "evaluation_id",
-            "moderation_reviews": "review_id",
-            "reports": "report_id",
-            "external_identities": "identity_id",
-            "top5_applications": "application_id",
-            "top5_evaluations": "evaluation_id",
-            "top5_expert_requests": "request_id",
-            "top5_events": "event_id",
-            "submission_fingerprints": "fingerprint_id",
-        }
-        if "id" in data and coll in pk_map:
-            data.setdefault(pk_map[coll], data.pop("id"))
-        # remove unknown Appwrite system fields
-        data.pop("$id", None)
-        return data
-
-    def _execute_rpc(self, name: str, params: dict[str, Any]) -> ExecResult:
-        # Read RPCs can be approximated by collection queries; write RPCs require
-        # Appwrite Functions / backend logic. We fail clearly for unsupported ones.
-        if name in {"achievement_completers", "user_completed_achievements", "player_leaderboard", "player_leaderboard_page", "player_leaderboard_search_page"}:
-            # Minimal fallback: return empty/approximate result to avoid hard crash during migration.
-            # Proper implementation: move SQL logic to Appwrite Function or service-layer aggregation.
-            return ExecResult([])
-        raise NotImplementedError(
-            f"RPC '{name}' is not implemented in Appwrite compat layer. "
-            "Migrate this RPC to an Appwrite Function or Python service logic."
+    # --------------------------------------------------------------- documents
+    def _fetch_documents(
+        self,
+        databases: Any,
+        db: str,
+        coll: str,
+        query: _TableQuery,
+        *,
+        server_filters: bool = True,
+    ) -> list[dict[str, Any]]:
+        server = self._server_queries(query._filters) if server_filters else []
+        client_only = (
+            self._has_client_filters(query._filters) if server_filters else False
+        )
+        order_queries = (
+            [self._order_query(*order) for order in query._orders]
+            if not client_only
+            else []
         )
 
+        queries = list(server) + order_queries
+        if not client_only:
+            if query._offset is not None:
+                queries.append(Query.offset(query._offset))
+            if query._limit is not None:
+                queries.append(Query.limit(query._limit))
+        else:
+            queries.append(Query.limit(10_000))
 
-def _file_id(path: str) -> str:
-    # Deterministic, Appwrite-safe file id from storage path
-    raw = "f_" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:35]
-    return raw[:36]
+        result = databases.list_documents(db, coll, queries=queries)
+        raw = (
+            result.get("documents", [])
+            if isinstance(result, dict)
+            else getattr(result, "documents", [])
+        )
+        return [dict(doc) if not isinstance(doc, dict) else doc for doc in raw]
+
+    def _count_documents(
+        self, databases: Any, db: str, coll: str, query: _TableQuery
+    ) -> int:
+        queries = self._server_queries(query._filters) + [Query.limit(1)]
+        result = databases.list_documents(db, coll, queries=queries)
+        if isinstance(result, dict) and "total" in result:
+            return int(result["total"])
+        docs = result.get("documents", []) if isinstance(result, dict) else []
+        return len(docs)
+
+    def _insert_one(
+        self,
+        databases: Any,
+        db: str,
+        coll: str,
+        row: dict[str, Any],
+        table: str,
+    ) -> dict[str, Any]:
+        data = self._sanitize(row)
+        if "id" not in data or data["id"] in (None, ""):
+            data["id"] = self._next_id(databases, db, coll, table)
+        doc_id = str(data["id"])[:36]
+        created = databases.create_document(db, coll, doc_id, data=data)
+        return self._doc_to_row(created, table)
+
+    def _next_id(self, databases: Any, db: str, coll: str, table: str) -> int | str:
+        if table == "profiles":
+            return str(uuid.uuid4())
+        for _ in range(5):
+            try:
+                counter = databases.get_document(db, COUNTER_COLLECTION, coll)
+                value = int(counter["next_value"])
+                databases.update_document(
+                    db,
+                    COUNTER_COLLECTION,
+                    coll,
+                    data={"next_value": value + 1},
+                )
+                return value
+            except AppwriteException:
+                try:
+                    databases.create_document(
+                        db,
+                        COUNTER_COLLECTION,
+                        coll,
+                        data={"next_value": 2},
+                    )
+                    return 1
+                except AppwriteException as exc:
+                    logger.debug("Не удалось создать счётчик %s: %s", coll, exc)
+                    continue
+        raise RuntimeError(f"Не удалось выделить id для коллекции {coll}")
+
+    @staticmethod
+    def _sanitize(row: dict[str, Any]) -> dict[str, Any]:
+        out: dict[str, Any] = {}
+        for key, value in row.items():
+            if key.startswith("$"):
+                continue
+            if isinstance(value, Decimal):
+                out[key] = float(value)
+            elif isinstance(value, (dict, list)):
+                out[key] = json.dumps(value, ensure_ascii=False)
+            elif isinstance(value, datetime):
+                out[key] = value.astimezone(UTC).isoformat()
+            else:
+                out[key] = value
+        return out
+
+    @staticmethod
+    def _doc_to_row(doc: dict[str, Any], table: str) -> dict[str, Any]:
+        row: dict[str, Any] = {}
+        for key, value in doc.items():
+            if not key.startswith("$"):
+                row[key] = value
+        if "id" not in row and table == "profiles" and "user_id" in row:
+            row["id"] = row["user_id"]
+        for key in ("payload", "canonical_payload"):
+            if key in row and isinstance(row[key], str):
+                try:
+                    row[key] = json.loads(row[key])
+                except (ValueError, TypeError):
+                    pass
+        return row
+
+    # ---------------------------------------------------------------- filtering
+    @staticmethod
+    def _has_client_filters(filters: list[_Filter]) -> bool:
+        return any(f.kind in {"ilike", "contains", "not_is"} for f in filters)
+
+    def _server_queries(self, filters: list[_Filter]) -> list[Any]:
+        if Query is None:
+            raise RuntimeError("Appwrite SDK не установлен")
+        out: list[Any] = []
+        for item in filters:
+            value = item.value
+            if item.kind == "eq":
+                out.append(Query.equal(item.field, [value]))
+            elif item.kind == "neq":
+                out.append(Query.not_equal(item.field, [value]))
+            elif item.kind == "in":
+                out.append(Query.equal(item.field, list(value)))
+            elif item.kind == "is":
+                if self._is_null(value):
+                    out.append(Query.is_null(item.field))
+                elif item.field not in {"used_at", "revoked_at"}:
+                    out.append(Query.is_not_null(item.field))
+            elif item.kind == "gte":
+                out.append(Query.greater_than_equal(item.field, value))
+            elif item.kind == "gt":
+                out.append(Query.greater_than(item.field, value))
+            elif item.kind == "lte":
+                out.append(Query.less_than_equal(item.field, value))
+            elif item.kind == "lt":
+                out.append(Query.less_than(item.field, value))
+        return out
+
+    @staticmethod
+    def _is_null(value: Any) -> bool:
+        return value is None or (isinstance(value, str) and value.lower() in _NULL_LIKE)
+
+    @staticmethod
+    def _order_query(field: str, desc: bool, nullsfirst: bool | None) -> Any:
+        if desc:
+            return Query.order_desc(field)
+        return Query.order_asc(field)
+
+    def _filter_client_side(
+        self, rows: list[dict[str, Any]], filters: list[_Filter]
+    ) -> list[dict[str, Any]]:
+        predicates: list[Callable[[dict[str, Any]], bool]] = []
+        for item in filters:
+            if item.kind not in {"ilike", "contains", "not_is"}:
+                continue
+            if item.kind == "ilike":
+                pattern = str(item.value).strip("%").lower()
+
+                def pred(
+                    row: dict[str, Any], field: str = item.field, pattern: str = pattern
+                ) -> bool:
+                    return pattern in str(row.get(field) or "").lower()
+
+            elif item.kind == "contains":
+
+                def pred(
+                    row: dict[str, Any],
+                    field: str = item.field,
+                    value: Any = item.value,
+                ) -> bool:
+                    actual = row.get(field)
+                    if isinstance(actual, list):
+                        return value in actual
+                    return str(value) in str(actual or "")
+
+            else:
+
+                def pred(
+                    row: dict[str, Any],
+                    field: str = item.field,
+                    value: Any = item.value,
+                ) -> bool:
+                    actual = row.get(field)
+                    if self._is_null(value):
+                        return actual is not None
+                    return actual != value
+
+            predicates.append(pred)
+        if not predicates:
+            return rows
+        return [row for row in rows if all(pred(row) for pred in predicates)]
+
+    @staticmethod
+    def _sort_client_side(
+        rows: list[dict[str, Any]],
+        orders: list[tuple[str, bool, bool | None]],
+    ) -> list[dict[str, Any]]:
+        if not orders:
+            return rows
+        out = list(rows)
+        for field, desc, _nullsfirst in reversed(orders):
+            out.sort(
+                key=lambda row, field=field: (
+                    row.get(field) is None,
+                    row.get(field) if row.get(field) is not None else "",
+                ),
+                reverse=desc,
+            )
+        return out
+
+    @staticmethod
+    def _paginate(
+        rows: list[dict[str, Any]], query: _TableQuery
+    ) -> list[dict[str, Any]]:
+        start = query._offset or 0
+        end = None if query._limit is None else start + query._limit
+        return rows[start:end]
+
+    # -------------------------------------------------------------- relations
+    def _attach_relations(
+        self,
+        rows: list[dict[str, Any]],
+        select: str,
+        databases: Any,
+        db: str,
+    ) -> list[dict[str, Any]]:
+        relations: list[tuple[str, str, str, set[str], bool]] = []
+        for match in _RELATION_RE.finditer(select or ""):
+            alias = match.group("alias") or match.group("table")
+            table = match.group("table")
+            if alias in _VIEW_EMBEDS and table in _VIEW_EMBEDS:
+                continue
+            spec = _RELATIONS.get(alias)
+            if spec is None:
+                continue
+            rel_coll, child_field, _parent_field, many = spec
+            cols = {c.strip() for c in match.group("cols").split(",") if c.strip()}
+            relations.append((alias, rel_coll, child_field, cols, many))
+
+        if not relations or not rows:
+            return rows
+
+        out: list[dict[str, Any]] = []
+        for row in rows:
+            enriched = dict(row)
+            for alias, rel_coll, child_field, cols, many in relations:
+                parent_value = self._relation_parent(row, alias)
+                if parent_value is None:
+                    enriched[alias] = [] if many else None
+                    continue
+                found = databases.list_documents(
+                    db,
+                    rel_coll,
+                    queries=[
+                        Query.equal(child_field, [parent_value]),
+                        Query.limit(100),
+                    ],
+                ).get("documents", [])
+                related = [self._doc_to_row(doc, rel_coll) for doc in found]
+                if cols and "*" not in cols:
+                    related = [
+                        {k: v for k, v in item.items() if k in cols} for item in related
+                    ]
+                enriched[alias] = related if many else (related[0] if related else None)
+            out.append(enriched)
+        return out
+
+    @staticmethod
+    def _relation_parent(row: dict[str, Any], alias: str) -> Any:
+        spec = _RELATIONS.get(alias)
+        if spec is None:
+            return None
+        _rel_coll, _child_field, parent_field, _many = spec
+        return row.get(parent_field)
+
+    # ------------------------------------------------------------------- view
+    def _enrich_view_row(
+        self, row: dict[str, Any], databases: Any, db: str
+    ) -> dict[str, Any]:
+        """Материализация ``public_achievements`` (миграция 027)."""
+        achievement_id = row.get("id")
+        temp: dict[str, Any] | None = None
+        if achievement_id is not None:
+            ratings = databases.list_documents(
+                db,
+                "achievement_temporary_ratings",
+                queries=[
+                    Query.equal("achievement_id", [achievement_id]),
+                    Query.limit(1),
+                ],
+            ).get("documents", [])
+            if ratings:
+                rating = dict(ratings[0])
+                apps = databases.list_documents(
+                    db,
+                    "top5_applications",
+                    queries=[
+                        Query.equal("id", [rating.get("application_id")]),
+                        Query.equal("status", ["approved"]),
+                        Query.limit(1),
+                    ],
+                ).get("documents", [])
+                if apps:
+                    temp = rating
+        evaluation_count = int(row.get("evaluation_count") or 0)
+        is_temporary = bool(temp is not None and evaluation_count < 3)
+        temp_strength = temp.get("strength") if is_temporary else None
+        temp_rating = temp.get("rating") if is_temporary else None
+        enriched = dict(row)
+        enriched.update(
+            {
+                "permanent_rank": row.get("rank"),
+                "is_temporary": is_temporary,
+                "temporary_strength": temp_strength,
+                "temporary_rating": temp_rating,
+                "temporary_evaluator_count": temp.get("evaluator_count")
+                if temp
+                else None,
+                "sort_strength": temp_strength
+                if evaluation_count < 3
+                else row.get("bt_strength"),
+                "in_leaderboard": evaluation_count >= 1 or temp is not None,
+                "bt_strength": temp_strength
+                if temp_strength is not None
+                else row.get("bt_strength"),
+                "bt_rating": temp_rating
+                if temp_rating is not None
+                else row.get("bt_rating"),
+            }
+        )
+        if is_temporary:
+            for field in (
+                "bt_comparisons",
+                "bt_rating_se",
+                "bt_rating_ci_low",
+                "bt_rating_ci_high",
+            ):
+                enriched[field] = None
+        for embed in _VIEW_EMBEDS:
+            if embed in enriched:
+                continue
+            fk = "category_id" if embed == "category" else "creator_id"
+            coll = "categories" if embed == "category" else "profiles"
+            if row.get(fk) is None:
+                enriched[embed] = None
+                continue
+            found = databases.list_documents(
+                db,
+                coll,
+                queries=[Query.equal("id", [row[fk]]), Query.limit(1)],
+            ).get("documents", [])
+            if found:
+                related = self._doc_to_row(dict(found[0]), coll)
+                enriched[embed] = (
+                    {k: related[k] for k in ("id", "name", "slug") if k in related}
+                    if embed == "category"
+                    else {
+                        k: related[k]
+                        for k in ("id", "username", "display_name", "avatar_url")
+                        if k in related
+                    }
+                )
+            else:
+                enriched[embed] = None
+        return enriched
+
+    # -------------------------------------------------------------------- rpc
+    def _execute_rpc(self, name: str, params: dict[str, Any]) -> ExecResult:
+        from app.services.rpc import dispatch_rpc
+
+        return dispatch_rpc(name, params, self)
 
 
 def new_appwrite_compat_client() -> AppwriteCompatClient:
+    """Фабрика адаптера, используемая фабриками клиентов приложения."""
+    # Ранняя проверка конфигурации даёт понятную ошибку вместо AttributeError.
+    get_appwrite_client()
     return AppwriteCompatClient()

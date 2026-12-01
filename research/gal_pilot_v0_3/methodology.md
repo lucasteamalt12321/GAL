@@ -42,7 +42,7 @@
 
 **Меньшая позиция = БОЛЕЕ СЛОЖНОЕ достижение. Position 1 — самое сложное.**
 
-Код: `app/services/bradley_terry.py:98-99` («position=1 — самое сложное»);
+Код: `app/services/ranking/model.py:93-104` («position=1 — самое сложное»);
 RPC `submit_evaluation` (миграция 029): `new_position = clamp(p_harder_count,
 0, other_count) + 1`, где `p_harder_count` — сколько других достижений пользователя
 сложнее данного. Шкала плотная: позиции 1..k без пропусков (сдвиги ±1 при
@@ -54,7 +54,7 @@ RPC `submit_evaluation` (миграция 029): `new_position = clamp(p_harder_c
 
 ## 4. Преобразование шкалы в попарные сравнения (фактический код GAL)
 
-`app/services/bradley_terry.py::scale_comparisons` (строки 75–90):
+`app/services/ranking/model.py::scale_comparisons` (строки 75–90):
 
 1. Записи шкалы сортируются по `(position, achievement_id)`.
 2. Берутся **все уникальные пары** внутри шкалы: k(k−1)/2.
@@ -68,7 +68,7 @@ RPC `submit_evaluation` (миграция 029): `new_position = clamp(p_harder_c
    построения нет; агрегация весов по канонической паре происходит в
    `fit_bradley_terry` (строки 142–149).
 
-Фильтрация (`app/services/bt_recompute.py:60-78`): в модель входят **только
+Фильтрация (`app/services/ranking/recompute.py:60-78`): в модель входят **только
 оценки достижений со `status='published'`**; прочих статусов нет в evaluations
 на момент выгрузки (проверено). Статуса у самих evaluations нет — все строки
 действительны.
@@ -93,7 +93,7 @@ RPC `submit_evaluation` (миграция 029): `new_position = clamp(p_harder_c
   пороги: ≥3 шкалы, ≥5 валидных реплик, ≥2 сравнения на достижение;
   SE = (400/ln10)·stdev(s), CI = перцентили 2.5/97.5 (method 7).
 - Глобальный порядок: `bt_strength desc nulls last → average_position asc →
-  rank_order asc → id asc` (`app/services/ranking.py:55-67`). Порог постоянного
+  rank_order asc → id asc` (`app/services/ranking/core.py:55-67`). Порог постоянного
   ранга — **2 оценки** (`ranking_status='ranked'`); при 1 оценке — предварительная
   сила без номера («?» в UI). Временный слой топ-5 (миграция 027) на момент
   выгрузки пуст (`achievement_temporary_ratings` = 0 строк, заявок 0).

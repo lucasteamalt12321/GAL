@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     appwrite_database_id: str = "gal"
     appwrite_storage_bucket_id: str = "proofs"
     database_backend: str = "supabase"  # supabase | appwrite | dual
+    auth_backend: str = "supabase"  # supabase | appwrite
+    # Общий пароль для пользователей, перенесённых из Supabase Auth.
+    # После входа пользователя нужно отправить на страницу сброса.
+    appwrite_initial_password: str = "12345678"
 
     # API LTHub: проверка пароля аккаунта, зарегистрированного через LTHub.
     # Пароль берётся из LTHub — GAL сверяет его с API LTHub и принимает как
@@ -101,6 +105,15 @@ class Settings(BaseSettings):
     @property
     def appwrite_configured(self) -> bool:
         return bool(self.appwrite_endpoint and self.appwrite_project_id and self.appwrite_key)
+
+    @property
+    def appwrite_backend_enabled(self) -> bool:
+        """Appwrite — основной или дополнительный бэкенд (dual-read)."""
+        return self.database_backend.strip().lower() in {"appwrite", "dual"}
+
+    @property
+    def appwrite_auth_enabled(self) -> bool:
+        return self.auth_backend.strip().lower() == "appwrite"
 
 
 @lru_cache

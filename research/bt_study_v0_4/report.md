@@ -147,4 +147,4 @@ python research/bt_study_v0_4/run_study.py --repeats 5 --bootstrap 20
 ```
 
 Seed 20261118, шум 0.5 (`--noise`), результаты детерминированы.
-Зависимости: только стандартная библиотека + `app/services/bradley_terry.py`.
+Зависимости: только стандартная библиотека + `app/services/ranking/model.py`.

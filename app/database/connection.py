@@ -17,9 +17,17 @@ def _client_options() -> ClientOptions:
     )
 
 
+def _appwrite_client():
+    from app.database.appwrite_compat import new_appwrite_compat_client
+
+    return new_appwrite_compat_client()
+
+
 @lru_cache
 def get_public_client() -> Client | None:
     settings = get_settings()
+    if settings.appwrite_backend_enabled:
+        return _appwrite_client() if settings.appwrite_configured else None
     if not settings.supabase_configured:
         return None
     return create_client(
@@ -32,6 +40,8 @@ def get_public_client() -> Client | None:
 @lru_cache
 def get_service_client() -> Client | None:
     settings = get_settings()
+    if settings.appwrite_backend_enabled:
+        return _appwrite_client() if settings.appwrite_configured else None
     if not settings.service_role_configured:
         return None
     return create_client(

@@ -2,6 +2,22 @@
 
 ## Текущий фокус
 
+### TODO по полному cutover'у (обновлён 2026-12-01)
+
+- [x] Установить Appwrite CLI 28.18.1 и Python SDK 13.6.1.
+- [x] Три аудита (usage Supabase, доступы/данные, артефакты D35) — завершены.
+- [x] Согласовать объём и политику паролей (`12345678` + временная страница сброса).
+- [x] Синхронизировать Memory Bank: D36–D40 добавлены, сумма весов 100, `last_checked_commit = 11ddec4`.
+- [~] Фаза 1 — код/тесты локально: переписан `app/database/appwrite_compat.py`, создан `app/database/results.py`; **ещё не прогонялись ruff/pytest**. Параллельно запущены 3 субагента: схема+перенос (`scripts/appwrite_*`, `tests/appwrite/test_provision.py`, `test_migration_data.py`), write-RPC (`app/services/rpc/*`, `tests/appwrite/test_rpc.py`), Auth+Storage-адаптеры (`app/services/auth_appwrite.py`, `app/services/storage_appwrite.py`, `tests/appwrite/test_adapters.py`). Их результаты ещё не получены.
+- [ ] Фаза 1 (остаток) — `AUTH_BACKEND`/`DATABASE_BACKEND` в `app/config.py`, ветвление фабрик в `app/database/connection.py` и `app/services/auth.py`, экспорт в `app/database/__init__.py`, роут `/storage/proofs/{path}`, временная страница сброса пароля; юнит-тесты compat; `ruff`/`deslop`/`pytest`.
+- [ ] Фаза 2 — provision + перенос 277 строк и 28 файлов Storage, сверка (нужны ключ с write-скоупами и `SUPABASE_SERVICE_ROLE_KEY`).
+- [ ] Фаза 3 — интеграция write-RPC в compat/сервисы, сквозные сценарии.
+- [ ] Фаза 4 — интеграция Auth/Storage-адаптеров, вход по паролю и LTHub.
+- [ ] Фаза 5 — cutover (флаг, деплой Vercel + `gal-mirror`, smoke, откат по флагу).
+- [ ] Фаза 6 — финальная синхронизация MB (`docs/README.md`, статусы D35–D40, процент).
+
+**2026-12-01 — полный cutover Supabase → self-hosted Appwrite утверждён и взят в работу.** Владелец выбрал полный перевод БД, Auth, Storage и SQL-логики (не только схему/данные). Пароли 8 пользователей Supabase Auth: всем устанавливается `12345678`, плюс временная страница сброса после миграции. Установлены Appwrite CLI `28.18.1` (`~/.local/bin/appwrite`, официальный linux-x64 бинарник из npm с проверенными суммами) и Python SDK `appwrite 13.6.1`. Три аудита: D35-артефакты нерабочие (мёртвый `DATABASE_BACKEND`, Auth/RPC-заглушки, схема расходится с SQL, bucket не создаётся, 29 ошибок ruff); для записи нужен ключ Appwrite с write-скоупами (текущий — только read), для выгрузки Storage — `SUPABASE_SERVICE_ROLE_KEY`. План: 1) локальный код/тесты; 2) provision + перенос 277 строк и 28 файлов; 3) write-RPC на Python; 4) Auth/LTHub/Storage + временная страница сброса; 5) cutover с откатом по флагу; 6) синхронизация MB. Добавлены D36–D40, веса пересчитаны до 100 (D4 7→6, D6 10→9, D7 7→6, D8 6→5, D9 4→3). `last_checked_commit` — `11ddec4`.
+
 **2026-12-01 — очки игроков на новой BT-формуле, подготовлен откат.** Очки нигде не хранятся и считаются на лету; после миграции 041 все live-RPC и профиль используют `round(1000 * 10^((bt_rating - max_bt_rating) / 400), 2)`, legacy `1000 / rank` в определениях отсутствует. RPC, ручной SQL и Python-формула совпадают (`lucasteam` — `2543.39`). Откат к старой системе: `memory_bank/other/points_rollback_20261201.sql` (проверен в `BEGIN/ROLLBACK`, HTTP 201). Деплой не выполнялся. `last_checked_commit` — `4c59756`.
 
 **2026-12-01 — BT пересчитан, подготовлен откат.** Снят снимок `bt_*`/`rank`, сгенерирован `memory_bank/other/bt_rollback_20261201.sql`, пересчёт прогнан в `BEGIN/ROLLBACK` и применён через Management API (`updated = 17`). Значения не изменились (новых оценок после прошлого пересчёта не было), обновился только `bt_updated_at`; очки лидерборда стабильны. Деплой не выполнялся. `last_checked_commit` — `4c59756`.

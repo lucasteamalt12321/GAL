@@ -15,6 +15,7 @@ from app.csrf import csrf_protect
 from app.middleware import UserContextMiddleware
 from app.routers import (
     achievements,
+    appwrite_migration,
     auth,
     evaluations,
     health,
@@ -176,6 +177,7 @@ async def _handle_supabase_not_configured(
 
 app.include_router(health.router)
 app.include_router(auth.router)
+app.include_router(appwrite_migration.router)
 app.include_router(lthub_auth.router)
 app.include_router(oauth.router)
 app.include_router(achievements.router)

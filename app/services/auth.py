@@ -111,8 +111,21 @@ def _client_options() -> ClientOptions:
     )
 
 
+def _new_appwrite_client(access_token: str | None = None, refresh_token: str | None = None):
+    from app.database.appwrite_compat import new_appwrite_compat_client
+
+    client = new_appwrite_compat_client()
+    if access_token:
+        client.auth.set_session(access_token, refresh_token or "")
+    return client
+
+
 def new_anon_client() -> Client:
     settings = get_settings()
+    if settings.appwrite_backend_enabled:
+        if not settings.appwrite_configured:
+            raise SupabaseNotConfiguredError("Appwrite is not configured")
+        return _new_appwrite_client()
     if not settings.supabase_configured:
         raise SupabaseNotConfiguredError("Supabase is not configured")
     return create_client(
@@ -123,6 +136,12 @@ def new_anon_client() -> Client:
 
 
 def new_user_client(access_token: str, refresh_token: str) -> Client:
+    settings = get_settings()
+    if settings.appwrite_backend_enabled:
+        # Appwrite session secret — непрозрачная строка, а не JWT.
+        if not access_token:
+            raise MalformedSessionTokenError("Malformed session cookie")
+        return _new_appwrite_client(access_token, refresh_token)
     if not looks_like_jwt(access_token) or not refresh_token:
         raise MalformedSessionTokenError("Malformed session cookie")
     client = new_anon_client()
@@ -138,6 +157,10 @@ def new_service_client() -> Client:
     security definer RPC. Ключ никогда не покидает сервер.
     """
     settings = get_settings()
+    if settings.appwrite_backend_enabled:
+        if not settings.appwrite_configured:
+            raise SupabaseNotConfiguredError("Appwrite is not configured")
+        return _new_appwrite_client()
     if not settings.service_role_configured:
         raise SupabaseNotConfiguredError("Supabase service role is not configured")
     return create_client(
@@ -159,7 +182,7 @@ def user_client_from_request(request: Request) -> Client | None:
     )
     if not access or not refresh:
         return None
-    if not looks_like_jwt(access):
+    if not get_settings().appwrite_backend_enabled and not looks_like_jwt(access):
         return None
     try:
         return new_user_client(access, refresh)

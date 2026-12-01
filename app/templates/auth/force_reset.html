@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+
+{% block title %}Смена пароля{% endblock %}
+
+{% block content %}
+<section class="auth-card">
+  <h1>Смените пароль</h1>
+  <p class="muted">
+    Ваш аккаунт перенесён в Appwrite. Сейчас действует временный пароль
+    <code>12345678</code> — замените его на свой.
+  </p>
+
+  {% if error %}
+  <div class="flash flash-error">{{ error }}</div>
+  {% endif %}
+
+  <form method="post" action="/auth/force-reset" class="stack">
+    <input type="hidden" name="_csrf" value="{{ request.state.csrf_token }}">
+    <label class="field">
+      <span class="field-label">Новый пароль</span>
+      <input type="password" name="password" required minlength="8" autocomplete="new-password">
+    </label>
+    <label class="field">
+      <span class="field-label">Повторите пароль</span>
+      <input type="password" name="password2" required minlength="8" autocomplete="new-password">
+    </label>
+    <button type="submit" class="btn btn-primary">Сохранить пароль</button>
+  </form>
+</section>
+{% endblock %}
