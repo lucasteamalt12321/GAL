@@ -5,7 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=".env",
+        env_file=(".env", ".env.local"),
         env_file_encoding="utf-8",
         extra="ignore",
     )
@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     # Пусто — берётся APP_URL (или origin запроса) + /auth/lthub/callback.
     lthub_redirect_uri: str = ""
 
+    # --- Appwrite (self-hosted, primary database target) ---
+    appwrite_endpoint: str = "https://aw2.ravva.su/v1"
+    appwrite_project_id: str = "6b019993003c1f1df715"
+    appwrite_api_key: str = ""
+    appwrite_token: str = ""  # alias from .env.local
+    appwrite_database_id: str = "gal"
+    appwrite_storage_bucket_id: str = "proofs"
+    database_backend: str = "supabase"  # supabase | appwrite | dual
+
     # API LTHub: проверка пароля аккаунта, зарегистрированного через LTHub.
     # Пароль берётся из LTHub — GAL сверяет его с API LTHub и принимает как
     # пароль аккаунта в GAL.
@@ -84,6 +93,14 @@ class Settings(BaseSettings):
     @property
     def service_role_configured(self) -> bool:
         return bool(self.supabase_url and self.supabase_service_role_key)
+
+    @property
+    def appwrite_key(self) -> str:
+        return (self.appwrite_api_key or self.appwrite_token or "").strip()
+
+    @property
+    def appwrite_configured(self) -> bool:
+        return bool(self.appwrite_endpoint and self.appwrite_project_id and self.appwrite_key)
 
 
 @lru_cache

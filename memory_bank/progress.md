@@ -2,7 +2,7 @@
 
 ## Общий прогресс
 
-last_checked_commit: `53329bddf6f85f5009a0e052ff7eb8deab1deff4` (HEAD на 2026-11-30).
+last_checked_commit: `962f15d` (HEAD на 2026-11-30, подготовка миграции Appwrite D35; сама миграция не выполнялась).
 
 **2026-11-30 — устранены «краказябры» на `gal.ravva.su/leaderboard`.** Во время предыдущей проверки параллельная сессия активировала временный PostgREST-PATCH-хендлер (`6b0da5082e334b84fbc7`), и публичные страницы отдавали JSON 500; вместо него снова активировано полноценное зеркало. Корень «краказябров» — двойное сжатие: адаптер пересылал браузерный `Accept-Encoding` на Vercel, рантайм не содержал `brotli`, поэтому `httpx` оставлял br-байты, а aw2 упаковывал их ещё и в gzip. В `_vercel_fallback` добавлен `accept-encoding: identity`, в `requirements.txt` — `brotli>=1.1,<2` как страховка. Активный deployment `6b0da6df100e63490f66`. Проверено 3× с gzip и 1× с br: `/leaderboard` → 200, после декомпрессии валидный HTML (4660 байт), `gal-inky.vercel.app` в разметке отсутствует, статические ссылки ведут на `gal.ravva.su`; `/`, `/achievements`, `/achievements/71`, `/health`, CSS/JS — 200. `pytest tests/platform/test_appwrite_mirror.py` — 4 passed; Ruff/deslop чисты. Deliverables и процент 98% без изменений, коммит/пуш не выполнялись.
 
@@ -59,6 +59,8 @@ last_checked_commit: `53329bddf6f85f5009a0e052ff7eb8deab1deff4` (HEAD на 2026-
 | D31 | Исправление опечаток в текстах достижений (#35, #36, #51, #60) | completed |
 | D32 | Обновление текста достижения #71 «Я тоже писатель!» | completed |
 | D33 | BT-рейтинг в каталоге и очки за прохождение в карточке | completed |
+| D34 | Переписанные формулировки шести достижений после аудита | completed |
+| D35 | Миграция БД на self-hosted Appwrite (схема, скрипты, адаптер) | in_progress |
 
 ## План применения миграций (прод)
 
@@ -101,6 +103,15 @@ last_checked_commit: `53329bddf6f85f5009a0e052ff7eb8deab1deff4` (HEAD на 2026-
 **Риски.** Guard и RLS меняются на работающей базе — применяются атомарно (DDL-транзакция), при ошибке ничего не применяется. `apply_migrations` падает при одинаковых номерах миграций — перед применением убедиться, что номера уникальны. Кэш схемы PostgREST обновляется `notify pgrst` внутри миграции.
 
 ## Changelog
+
+### 2026-11-30 — подготовка миграции БД на self-hosted Appwrite (без выполнения)
+
+- **Конфиг/SDK:** `app/config.py` — настройки Appwrite (`endpoint/project/api_key/token/database_id/bucket/backend`), чтение `.env.local`; `requirements.txt` — `appwrite>=13,<14`; `.env.example` обновлён.
+- **Клиент:** `app/database/appwrite.py`, `app/database/__init__.py` — инициализация Appwrite Client/Databases/Storage/Users.
+- **Совместимость:** `app/database/appwrite_compat.py` — shim под используемые Supabase-паттерны (`table/select/eq/in_/ilike/order/range/insert/update/delete/rpc/storage`), для неподдержанных RPC бросает явный `NotImplementedError`.
+- **Схема:** `scripts/appwrite_provision.py` — идемпотентное создание БД/коллекций/атрибутов/индексов для основных таблиц GAL.
+- **Перенос данных:** `scripts/appwrite_migrate_data.py` — чтение из Supabase service role и upsert в Appwrite коллекции.
+- **Не выполнялось:** запуск provision/migrate, переключение `DATABASE_BACKEND`, миграция Supabase Auth/RPC/RLS/Storage/триггеров, деплой, тесты. Следующий шаг: выполнить provision в staging, прогнать data migrate, затем поэтапно заменять Auth/Storage/RPC.
 
 ### 2026-11-30 — исправлены «краказябры» на `/leaderboard`
 
