@@ -18,8 +18,9 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -275,7 +276,7 @@ class _StorageBucket:
         expires = int(time.time()) + int(expires_in)
         signature = hmac.new(
             settings.appwrite_key.encode("utf-8"),
-            f"{path}:{expires}".encode("utf-8"),
+            f"{path}:{expires}".encode(),
             hashlib.sha256,
         ).hexdigest()[:32]
         base = settings.app_url.rstrip("/")
@@ -328,43 +329,110 @@ class _StorageCompat:
         return _StorageBucket(self.client, bucket)
 
 
+@dataclass
+class _CompatAuthUser:
+    id: str
+    email: str | None = None
+    phone: str | None = None
+    user_metadata: dict[str, Any] = dataclass_field(default_factory=dict)
+    app_metadata: dict[str, Any] = dataclass_field(default_factory=dict)
+    created_at: str | None = None
+
+
+@dataclass
+class _CompatAuthSession:
+    access_token: str
+    refresh_token: str
+    expires_in: int | None = None
+
+
+@dataclass
+class _CompatAuthResponse:
+    user: _CompatAuthUser | None = None
+    session: _CompatAuthSession | None = None
+
+
+def _user_from_raw(raw: Mapping[str, Any] | None) -> _CompatAuthUser:
+    data = dict(raw or {})
+    return _CompatAuthUser(
+        id=str(data.get("id") or data.get("user_id") or ""),
+        email=data.get("email"),
+        phone=data.get("phone"),
+        user_metadata=dict(data.get("user_metadata") or {}),
+        app_metadata=dict(data.get("app_metadata") or {}),
+        created_at=data.get("created_at"),
+    )
+
+
+def _auth_response(raw: Mapping[str, Any] | None) -> _CompatAuthResponse:
+    data = dict(raw or {})
+    session_raw = data.get("session")
+    session = None
+    if isinstance(session_raw, Mapping):
+        session = _CompatAuthSession(
+            access_token=str(session_raw.get("access_token") or ""),
+            refresh_token=str(session_raw.get("refresh_token") or ""),
+            expires_in=session_raw.get("expires_in"),
+        )
+    return _CompatAuthResponse(user=_user_from_raw(data.get("user")), session=session)
+
+
 class _AuthCompat:
-    """Передача Auth-вызовов в Appwrite Accounts/Users API."""
+    """Передача Auth-вызовов в Appwrite Accounts/Users API.
+
+    Supabase-клиенты возвращают объекты с атрибутами ``.user``/``.session``,
+    а не словари, поэтому адаптер оборачивает ответы ``auth_appwrite`` в
+    совместимые dataclass-объекты.
+    """
 
     def __init__(self, client: AppwriteCompatClient):
         self.client = client
         self.admin = self
 
-    def get_user(self, jwt: str | None = None) -> dict[str, Any]:
+    def get_user(self, jwt: str | None = None) -> _CompatAuthResponse:
         from app.services.auth_appwrite import get_user
 
-        return get_user(jwt or self.client.access_token or "")
-
-    def get_user_by_id(self, uid: str) -> dict[str, Any]:
-        from app.services.auth_appwrite import get_user_by_id
-
-        return get_user_by_id(uid)
-
-    def sign_in_with_password(self, credentials: dict[str, Any]) -> dict[str, Any]:
-        from app.services.auth_appwrite import sign_in_with_password
-
-        return sign_in_with_password(
-            credentials["email"],
-            credentials["password"],
+        return _CompatAuthResponse(
+            user=_user_from_raw(get_user(jwt or self.client.access_token or ""))
         )
 
-    def sign_up(self, credentials: dict[str, Any]) -> dict[str, Any]:
+    def get_user_by_id(self, uid: str) -> _CompatAuthResponse:
+        from app.services.auth_appwrite import get_user_by_id
+
+        return _CompatAuthResponse(user=_user_from_raw(get_user_by_id(uid)))
+
+    def sign_in_with_password(self, credentials: dict[str, Any]) -> _CompatAuthResponse:
+        from app.services.auth_appwrite import sign_in_with_password
+
+        return _auth_response(
+            sign_in_with_password(
+                credentials["email"],
+                credentials["password"],
+            )
+        )
+
+    def sign_up(self, credentials: dict[str, Any]) -> _CompatAuthResponse:
         from app.services.auth_appwrite import sign_up
 
         options = credentials.get("options") or {}
-        return sign_up(
-            credentials["email"],
-            credentials["password"],
-            options.get("data"),
+        return _auth_response(
+            sign_up(
+                credentials["email"],
+                credentials["password"],
+                options.get("data"),
+            )
         )
 
+    def refresh_session(self, refresh_token: str) -> _CompatAuthResponse:
+        from app.services.auth_appwrite import refresh_session
+
+        return _auth_response(refresh_session(refresh_token))
+
     def sign_out(self) -> None:
-        return None
+        from app.services.auth_appwrite import sign_out
+
+        if self.client.access_token:
+            sign_out(self.client.access_token)
 
     def set_session(self, access_token: str, refresh_token: str) -> None:
         self.client.access_token = access_token
@@ -375,16 +443,49 @@ class _AuthCompat:
     ) -> None:
         from app.services.auth_appwrite import reset_password_for_email
 
-        reset_password_for_email(email, redirect_to)
+        reset_password_for_email(email, redirect_to or "")
 
-    def update_user(self, attrs: dict[str, Any]) -> dict[str, Any]:
+    def update_user(self, attrs: dict[str, Any]) -> _CompatAuthResponse:
         from app.services.auth_appwrite import update_password
 
         if "password" not in attrs:
             raise NotImplementedError(
                 "update_user supports only password in Appwrite compat"
             )
-        return update_password(self.client.access_token or "", attrs["password"])
+        return _CompatAuthResponse(
+            user=_user_from_raw(
+                update_password(self.client.access_token or "", attrs["password"])
+            )
+        )
+
+    # --- Admin API (service client) -------------------------------------
+    def update_user_by_id(self, uid: str, attrs: dict[str, Any]) -> _CompatAuthResponse:
+        from app.services.auth_appwrite import update_user_by_id
+
+        return _CompatAuthResponse(user=_user_from_raw(update_user_by_id(uid, attrs)))
+
+    def list_users(self, page: int = 1, per_page: int = 100) -> list[_CompatAuthUser]:
+        from app.services.auth_appwrite import list_users
+
+        result = list_users(page=page, per_page=per_page)
+        return [_user_from_raw(item) for item in result.get("users", [])]
+
+    def create_user(self, attrs: dict[str, Any]) -> _CompatAuthResponse:
+        from app.services.auth_appwrite import create_user
+
+        metadata = attrs.get("user_metadata") or attrs.get("data")
+        created = create_user(
+            str(attrs.get("email") or ""),
+            str(attrs.get("password") or ""),
+            dict(metadata) if metadata else None,
+        )
+        if attrs.get("email_confirm"):
+            from app.services.auth_appwrite import update_user_by_id
+
+            created = update_user_by_id(
+                str(created.get("id") or ""), {"email_verification": True}
+            )
+        return _CompatAuthResponse(user=_user_from_raw(created))
 
 
 class AppwriteCompatClient:
@@ -856,6 +957,10 @@ class AppwriteCompatClient:
         temp_strength = temp.get("strength") if is_temporary else None
         temp_rating = temp.get("rating") if is_temporary else None
         enriched = dict(row)
+        if evaluation_count < 3 and temp_strength is not None:
+            sort_strength = temp_strength
+        else:
+            sort_strength = row.get("bt_strength")
         enriched.update(
             {
                 "permanent_rank": row.get("rank"),
@@ -865,9 +970,7 @@ class AppwriteCompatClient:
                 "temporary_evaluator_count": temp.get("evaluator_count")
                 if temp
                 else None,
-                "sort_strength": temp_strength
-                if evaluation_count < 3
-                else row.get("bt_strength"),
+                "sort_strength": sort_strength,
                 "in_leaderboard": evaluation_count >= 1 or temp is not None,
                 "bt_strength": temp_strength
                 if temp_strength is not None

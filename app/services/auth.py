@@ -17,6 +17,11 @@ from supabase_auth.errors import (
 )
 
 from app.config import get_settings
+from app.services.auth_appwrite import (
+    AppwriteAuthError,
+    AppwriteAuthInvalidCredentialsError,
+    AppwriteAuthNotConfiguredError,
+)
 from app.supabase_http import new_supabase_httpx_client
 
 SESSION_COOKIE = "gal_session"
@@ -52,6 +57,7 @@ AUTH_ERRORS = (
     httpx.HTTPError,
     SupabaseNotConfiguredError,
     MalformedSessionTokenError,
+    AppwriteAuthError,
 )
 PROFILE_ERRORS = (APIError, httpx.HTTPError)
 
@@ -65,6 +71,7 @@ NON_RETRYABLE_AUTH_ERRORS = (
     AuthWeakPasswordError,
     MalformedSessionTokenError,
     SupabaseNotConfiguredError,
+    AppwriteAuthError,
 )
 
 
@@ -111,7 +118,9 @@ def _client_options() -> ClientOptions:
     )
 
 
-def _new_appwrite_client(access_token: str | None = None, refresh_token: str | None = None):
+def _new_appwrite_client(
+    access_token: str | None = None, refresh_token: str | None = None
+):
     from app.database.appwrite_compat import new_appwrite_compat_client
 
     client = new_appwrite_compat_client()
@@ -122,7 +131,7 @@ def _new_appwrite_client(access_token: str | None = None, refresh_token: str | N
 
 def new_anon_client() -> Client:
     settings = get_settings()
-    if settings.appwrite_backend_enabled:
+    if settings.appwrite_backend_enabled or settings.appwrite_auth_enabled:
         if not settings.appwrite_configured:
             raise SupabaseNotConfiguredError("Appwrite is not configured")
         return _new_appwrite_client()
@@ -137,7 +146,7 @@ def new_anon_client() -> Client:
 
 def new_user_client(access_token: str, refresh_token: str) -> Client:
     settings = get_settings()
-    if settings.appwrite_backend_enabled:
+    if settings.appwrite_backend_enabled or settings.appwrite_auth_enabled:
         # Appwrite session secret — непрозрачная строка, а не JWT.
         if not access_token:
             raise MalformedSessionTokenError("Malformed session cookie")
@@ -157,7 +166,7 @@ def new_service_client() -> Client:
     security definer RPC. Ключ никогда не покидает сервер.
     """
     settings = get_settings()
-    if settings.appwrite_backend_enabled:
+    if settings.appwrite_backend_enabled or settings.appwrite_auth_enabled:
         if not settings.appwrite_configured:
             raise SupabaseNotConfiguredError("Appwrite is not configured")
         return _new_appwrite_client()
@@ -182,7 +191,10 @@ def user_client_from_request(request: Request) -> Client | None:
     )
     if not access or not refresh:
         return None
-    if not get_settings().appwrite_backend_enabled and not looks_like_jwt(access):
+    settings = get_settings()
+    if not (
+        settings.appwrite_backend_enabled or settings.appwrite_auth_enabled
+    ) and not looks_like_jwt(access):
         return None
     try:
         return new_user_client(access, refresh)
@@ -262,6 +274,7 @@ def friendly_auth_error(exc: Exception) -> str:
             httpx.HTTPError,
             SupabaseNotConfiguredError,
             AuthRetryableError,
+            AppwriteAuthNotConfiguredError,
         ),
     ) or (isinstance(status, int) and status >= 500):
         return "Сервис входа временно недоступен. Попробуйте позже."
@@ -301,13 +314,13 @@ def friendly_auth_error(exc: Exception) -> str:
 
 
 def is_invalid_credentials_error(exc: Exception) -> bool:
-    if isinstance(exc, AuthInvalidCredentialsError):
+    if isinstance(
+        exc, (AuthInvalidCredentialsError, AppwriteAuthInvalidCredentialsError)
+    ):
         return True
-    return (
-        isinstance(exc, AuthApiError)
-        and getattr(exc, "code", None) == "invalid_credentials"
-        and getattr(exc, "status", None) in (400, 401)
-    )
+    return getattr(exc, "code", None) == "invalid_credentials" and getattr(
+        exc, "status", None
+    ) in (400, 401)
 
 
 def ilike_literal(value: str) -> str:
@@ -381,7 +394,9 @@ def resolve_login_account(identifier: str) -> tuple[str, str] | None:
     # иначе `Ton*` резолвил бы чужой email и создавал timing-оракул.
     if "*" in value:
         return None
-    if not get_settings().service_role_configured:
+    if not get_settings().service_role_configured and not (
+        get_settings().appwrite_backend_enabled or get_settings().appwrite_auth_enabled
+    ):
         raise LoginLookupUnavailableError("Service role is not configured")
     try:
         service = new_service_client()
@@ -524,6 +539,8 @@ def _is_invalid_session_error(exc: Exception) -> bool:
         (AuthInvalidJwtError, AuthSessionMissingError, AuthInvalidCredentialsError),
     ):
         return True
+    if isinstance(exc, AppwriteAuthError):
+        return getattr(exc, "status", None) in (400, 401, 403)
     if isinstance(exc, AuthApiError):
         if getattr(exc, "code", None) in _RATE_LIMIT_CODES:
             return False
@@ -536,11 +553,16 @@ def resolve_user(request: Request) -> CurrentUser | None:
     refresh = request.cookies.get(REFRESH_COOKIE)
     if not access:
         return None
-    if not looks_like_jwt(access):
-        _drop_auth_cookies(request)
-        return None
     settings = get_settings()
-    if not settings.supabase_configured:
+    appwrite = settings.appwrite_backend_enabled or settings.appwrite_auth_enabled
+    if appwrite:
+        if not settings.appwrite_configured:
+            return None
+    elif settings.supabase_configured:
+        if not looks_like_jwt(access):
+            _drop_auth_cookies(request)
+            return None
+    else:
         return None
 
     client = new_anon_client()

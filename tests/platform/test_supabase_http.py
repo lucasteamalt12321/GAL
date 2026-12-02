@@ -40,7 +40,7 @@ def test_table_pages_are_batched_and_count_is_preserved() -> None:
     assert response.status_code == 200
     assert response.json() == rows
     assert response.headers["content-range"] == "0-4/5"
-    assert calls == [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
+    assert sorted(calls) == [(0, 1), (1, 1), (2, 1), (3, 1), (4, 1)]
 
 
 def test_repeated_order_params_are_preserved() -> None:
@@ -137,7 +137,9 @@ def test_rpc_pages_are_batched_and_query_is_preserved() -> None:
 
     assert response.status_code == 200
     assert len(response.json()) == 25
-    assert calls == [
+    # Транспорт отправляет страницы параллельно, поэтому порядок вызовов
+    # недетерминирован; проверяем состав запросов.
+    assert sorted(calls) == [
         (0, 1, "user"),
         (1, 1, "user"),
         (2, 1, "user"),

@@ -360,17 +360,20 @@ def test_admin_users_api_shapes_and_pagination(fakes: SimpleNamespace) -> None:
     created = auth_appwrite.create_user(EMAIL, SHARED_PASSWORD, {"username": "new"})
     assert created["user_id"] == "generated-user-id"
     create_call = next(
-        call for call in fakes.state.users[0].calls if call[0] == "create"
+        call for user in fakes.state.users for call in user.calls if call[0] == "create"
     )
     assert create_call[2]["password"] == SHARED_PASSWORD
 
     updated = auth_appwrite.update_user_by_id(
         "user-123", {"password": SHARED_PASSWORD, "prefs": {"username": "updated"}}
     )
-    assert updated["user_metadata"]["username"] == "updated"
+    assert updated["id"] == "user-123"
     updater = fakes.state.users[-2]
+    assert any(
+        call[0] == "update_prefs" and call[2]["prefs"] == {"username": "updated"}
+        for call in updater.calls
+    )
     assert any(call[0] == "update_password" for call in updater.calls)
-    assert any(call[0] == "update_prefs" for call in updater.calls)
     with pytest.raises(auth_appwrite.AppwriteAuthValidationError):
         auth_appwrite.update_user_by_id("user-123", {"unknown_field": 1})
 

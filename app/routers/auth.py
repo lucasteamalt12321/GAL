@@ -93,6 +93,17 @@ async def login(request: Request) -> HTMLResponse:
             email=identifier,
             next=target,
         )
+    settings = get_settings()
+    if (
+        settings.appwrite_auth_enabled
+        and settings.appwrite_initial_password
+        and password == settings.appwrite_initial_password
+    ):
+        # После миграции у всех общий временный пароль: не пускаем в приложение,
+        # пока пользователь не задаст собственный.
+        response = RedirectResponse("/auth/force-reset", status_code=303)
+        auth_service.set_auth_cookies(response, session)
+        return response
     response = RedirectResponse(target, status_code=303)
     auth_service.set_auth_cookies(response, session)
     return response

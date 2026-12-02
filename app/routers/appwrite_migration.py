@@ -28,7 +28,9 @@ router = APIRouter(tags=["appwrite-migration"])
 def _signature(path: str, expires: int) -> str:
     settings = get_settings()
     secret = settings.appwrite_key.encode("utf-8")
-    return hmac.new(secret, f"{path}:{expires}".encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+    return hmac.new(secret, f"{path}:{expires}".encode(), hashlib.sha256).hexdigest()[
+        :32
+    ]
 
 
 @router.get("/storage/proofs/{path:path}", include_in_schema=False)
@@ -98,9 +100,11 @@ async def force_reset(request: Request) -> HTMLResponse:
         from app.services.auth_appwrite import update_password
 
         session = request.cookies.get("gal_session") or ""
+        from app.services.auth_appwrite import AppwriteAuthError
+
         try:
             update_password(session, password)
-        except Exception as exc:
+        except AppwriteAuthError as exc:
             error = f"Не удалось сохранить пароль: {str(exc)[:200]}"
         else:
             return RedirectResponse("/?password_changed=1", status_code=303)

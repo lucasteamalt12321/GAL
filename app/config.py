@@ -104,7 +104,9 @@ class Settings(BaseSettings):
 
     @property
     def appwrite_configured(self) -> bool:
-        return bool(self.appwrite_endpoint and self.appwrite_project_id and self.appwrite_key)
+        return bool(
+            self.appwrite_endpoint and self.appwrite_project_id and self.appwrite_key
+        )
 
     @property
     def appwrite_backend_enabled(self) -> bool:

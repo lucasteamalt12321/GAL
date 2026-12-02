@@ -37,17 +37,23 @@ class FakeDatabases:
                 docs = [d for d in docs if d.get(attribute) is None]
             elif method == "isNotNull":
                 docs = [d for d in docs if d.get(attribute) is not None]
-            elif method in {"greaterThanEqual", "greaterThan", "lessThan", "lessThanEqual"}:
-                def compare(value):
+            elif method in {
+                "greaterThanEqual",
+                "greaterThan",
+                "lessThan",
+                "lessThanEqual",
+            }:
+
+                def compare(value, _method=method, _values=values):
                     if value is None:
                         return False
-                    if method == "greaterThanEqual":
-                        return value >= values[0]
-                    if method == "greaterThan":
-                        return value > values[0]
-                    if method == "lessThan":
-                        return value < values[0]
-                    return value <= values[0]
+                    if _method == "greaterThanEqual":
+                        return value >= _values[0]
+                    if _method == "greaterThan":
+                        return value > _values[0]
+                    if _method == "lessThan":
+                        return value < _values[0]
+                    return value <= _values[0]
 
                 docs = [d for d in docs if compare(d.get(attribute))]
             elif method in {"orderAsc", "orderDesc"}:
@@ -121,7 +127,12 @@ def fake_db(monkeypatch):
         "achievement_temporary_ratings": {},
         "top5_applications": {},
         "oauth_codes": {
-            "abc": {"$id": "abc", "code_hash": "abc", "used_at": None, "expires_at": 100},
+            "abc": {
+                "$id": "abc",
+                "code_hash": "abc",
+                "used_at": None,
+                "expires_at": 100,
+            },
             "def": {"$id": "def", "code_hash": "def", "used_at": 50, "expires_at": 100},
         },
     }
@@ -170,7 +181,9 @@ def test_ilike_is_case_insensitive(fake_db):
 
 def test_is_null_accepts_string_null(fake_db):
     client = compat.AppwriteCompatClient()
-    result = client.table("oauth_codes").select("code_hash").is_("used_at", "null").execute()
+    result = (
+        client.table("oauth_codes").select("code_hash").is_("used_at", "null").execute()
+    )
     assert [row["code_hash"] for row in result.data] == ["abc"]
 
 
@@ -219,7 +232,9 @@ def test_view_enrichment(fake_db):
 
 def test_signed_url_is_internal_and_signed(fake_db):
     client = compat.AppwriteCompatClient()
-    url = client.storage.from_("proofs").create_signed_url("user/1/file.png", 60)["signedURL"]
+    url = client.storage.from_("proofs").create_signed_url("user/1/file.png", 60)[
+        "signedURL"
+    ]
     parsed = urlparse(url)
     params = parse_qs(parsed.query)
     assert parsed.path.startswith("/storage/proofs/")
