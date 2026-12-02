@@ -2,6 +2,8 @@
 
 ## Общий прогресс
 
+**2026-12-02 — D41: критерии приёмки достижений показаны открыто (только текст).** По запросу владельца добавлено правило «Достижение принимается, если выполняются хотя бы 3 из 4 условий» и три случая для отклонения. Механизм не менялся: общий partial `app/templates/partials/acceptance_criteria.html` включён в каталог `/achievements`, форму предложения достижения и форму отправки заявки о выполнении (`achievements/_proof_form.html`); добавлены только стили `.acceptance-criteria`. Данные, RLS, валидация и маршруты не затронуты. Проверки: `tests/submissions tests/content/test_achievements.py tests/platform/test_features.py` — **139 passed**, после добавления проверок текста — **52 passed** в `test_achievements.py` и `test_multiple_attachments.py`; Ruff чист. Deliverables: D41 добавлен (вес 1, `completed`), D4 6→5, сумма 100; процент по Deliverables — **92%** (in_progress: D27, D28, D35–D40), прежние 98% были завышены после добавления D35–D40. `last_checked_commit` — `3ec56f7`.
+
 **2026-12-01 — начат полный cutover на self-hosted Appwrite (утверждён владельцем).** Установлены Appwrite CLI `28.18.1` и Python SDK `13.6.1`; три аудита зафиксировали нерабочесть D35-каркаса и необходимые доступы. В Deliverables добавлены D36–D40, веса D4 7→6, D6 10→9, D7 7→6, D8 6→5, D9 4→3 для сохранения суммы 100. Пароли пользователей: общий `12345678` + временная страница сброса после переноса. Код, схема и данные Appwrite пока не менялись. `last_checked_commit` — `11ddec4`.
 
 **2026-12-01 — миграция 041 применена к проду, D30-расхождение закрыто.** Владелец передал `SUPABASE_ACCESS_TOKEN`, он сохранён в игнорируемом `.env.local` (chmod 600, в git не попадает) вместе с `SUPABASE_URL=https://wiwyitafoprxmlyndkwe.supabase.co`. Токен проверен read-only: `GET /v1/projects` → 200, проект `wiwyitafoprxmlyndkwe` (`GlobalAchievmentsList`, `ACTIVE_HEALTHY`). Миграция `041_player_score_bt_rating.sql` сначала выполнена в `BEGIN/ROLLBACK` через Management API (HTTP 201, изменений не осталось), затем применена штатно — `python3 -m scripts.apply_migrations 041` → `OK ... (201)`. Postflight: функции `player_leaderboard`, `player_leaderboard_page`, `player_leaderboard_search_page`, `player_leaderboard_scores()` exist; EXECUTE у `anon`/`authenticated` есть на трёх публичных RPC и отсутствует на internal `player_leaderboard_scores()`; eligible-достижений 11, `max_bt_rating = 1259.4103`. Лидерборд перешёл на BT-формулу: `lucasteam` — `2543.39` (8 достижений), `odchekmarev` — `2044.50`, `ShadowRaven1709` — `1554.74`; тот же результат даёт прямой пересчёт формулой профиля (`2543.39`), поиск `lucas` и постраничная выдача working. Старое расхождение (legacy `1000/rank` в рейтинге против BT-формулы в профиле) устранено. Деплой Vercel/Appwrite, пересчёт BT и изменение данных не выполнялись. `last_checked_commit` — `337e091`.
@@ -10,7 +12,7 @@
 
 **2026-12-01 — BT пересчитан с возможностью отката.** По запросу владельца снят снимок текущих `bt_*`/`rank` (`/tmp/opencode/bt_snapshot_20261201.json`) и сгенерирован долговременный откат `memory_bank/other/bt_rollback_20261201.sql`: он возвращает точные `bt_strength`, `bt_rating`, `bt_comparisons`, `bt_rating_se`, `bt_rating_ci_low/high`, `bt_updated_at` и пересчитывает ранги. Пересчёт выполнен тем же чистым ядром (`app/services/ranking/model.py`): 17 достижений, 125 сравнений, 6 шкал, 200 бутстрэп-реплик, seed `20260101`. Payload сначала прогнан в `BEGIN/ROLLBACK` (HTTP 201, `updated = 17`), затем применён атомарно через `public.apply_bt_ratings` (HTTP 201, `updated = 17`). Итог: значения рейтингов, SE/CI, сравнений и рангов **не изменились** (`changed_vs_snapshot = 0`; после прошлого пересчёта новых оценок не было), обновился только `bt_updated_at`; очки игроков стабильны (`lucasteam` — `2543.39`). Rollback-SQL отдельно проверен в `BEGIN/ROLLBACK` (HTTP 201). Деплой Vercel/Appwrite не выполнялся; снимок в `/tmp` не коммитится, а rollback-файл — коммитится. `last_checked_commit` — `4c59756`.
 
-last_checked_commit: `11ddec4` (HEAD на 2026-12-01; начат полный cutover на Appwrite).
+last_checked_commit: `3ec56f7` (HEAD на 2026-12-02; поверх него — некоммиченные правки параллельной сессии по Appwrite и D41).
 
 **2026-11-30 — устранены «краказябры» на `gal.ravva.su/leaderboard`.** Во время предыдущей проверки параллельная сессия активировала временный PostgREST-PATCH-хендлер (`6b0da5082e334b84fbc7`), и публичные страницы отдавали JSON 500; вместо него снова активировано полноценное зеркало. Корень «краказябров» — двойное сжатие: адаптер пересылал браузерный `Accept-Encoding` на Vercel, рантайм не содержал `brotli`, поэтому `httpx` оставлял br-байты, а aw2 упаковывал их ещё и в gzip. В `_vercel_fallback` добавлен `accept-encoding: identity`, в `requirements.txt` — `brotli>=1.1,<2` как страховка. Активный deployment `6b0da6df100e63490f66`. Проверено 3× с gzip и 1× с br: `/leaderboard` → 200, после декомпрессии валидный HTML (4660 байт), `gal-inky.vercel.app` в разметке отсутствует, статические ссылки ведут на `gal.ravva.su`; `/`, `/achievements`, `/achievements/71`, `/health`, CSS/JS — 200. `pytest tests/platform/test_appwrite_mirror.py` — 4 passed; Ruff/deslop чисты. Deliverables и процент 98% без изменений, коммит/пуш не выполнялись.
 
@@ -69,6 +71,12 @@ last_checked_commit: `11ddec4` (HEAD на 2026-12-01; начат полный cu
 | D33 | BT-рейтинг в каталоге и очки за прохождение в карточке | completed |
 | D34 | Переписанные формулировки шести достижений после аудита | completed |
 | D35 | Миграция БД на self-hosted Appwrite (схема, скрипты, адаптер) | in_progress |
+| D36 | Appwrite: схема, бакет `proofs`, права и генерация ID | in_progress |
+| D37 | Appwrite: перенос 277 строк и 28 файлов Storage | in_progress |
+| D38 | Appwrite: write-RPC и бизнес-логика на Python | in_progress |
+| D39 | Appwrite: Auth/LTHub и временная страница сброса пароля | in_progress |
+| D40 | Полный cutover, живые проверки и откат по флагу | in_progress |
+| D41 | Критерии приёмки достижений: открытая памятка в каталоге и формах заявки (только текст) | completed |
 
 ## План применения миграций (прод)
 

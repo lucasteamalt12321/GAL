@@ -1121,6 +1121,22 @@ select {
   white-space: normal;
 }
 
+.acceptance-criteria {
+  padding: 16px;
+  border-radius: var(--vkui-radius-card);
+  background: var(--vkui-secondary);
+}
+
+.acceptance-criteria ol,
+.acceptance-criteria ul {
+  margin: 8px 0 0;
+  padding-left: 22px;
+}
+
+.acceptance-criteria li {
+  margin-top: 4px;
+}
+
 .detail-actions {
   display: flex;
   align-items: center;

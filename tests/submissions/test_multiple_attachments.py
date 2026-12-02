@@ -379,6 +379,7 @@ def test_proof_form_offers_multiple_files_and_comment(
     assert "multiple" in body
     assert 'name="comment"' in body
     assert "16 МБ" in body
+    assert "Достижение принимается, если выполняются хотя бы 3 из 4 условий" in body
 
 
 def _patch_complete_route(monkeypatch: pytest.MonkeyPatch, item: dict) -> _Client:

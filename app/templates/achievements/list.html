@@ -16,6 +16,8 @@
   </div>
 </section>
 
+{% include "partials/acceptance_criteria.html" %}
+
 <form method="get" action="/achievements" class="search-form" role="search">
   <input type="search" name="q" value="{{ query }}" placeholder="Поиск по названию" maxlength="100"
          aria-label="Поиск достижений по названию">

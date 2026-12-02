@@ -63,6 +63,9 @@ def test_list_page_renders(monkeypatch) -> None:
     resp = client.get("/achievements")
     assert resp.status_code == 200
     assert "Достижения" in resp.text
+    assert (
+        "Достижение принимается, если выполняются хотя бы 3 из 4 условий" in resp.text
+    )
 
 
 def test_list_page_shows_achievement(monkeypatch) -> None:
@@ -693,6 +696,9 @@ def test_create_page_blocked_without_evaluation(monkeypatch) -> None:
 
     assert resp.status_code == 200
     assert "Сначала пройдите и оцените" in resp.text
+    assert (
+        "Достижение принимается, если выполняются хотя бы 3 из 4 условий" in resp.text
+    )
     assert 'name="title"' not in resp.text
     assert 'href="/achievements"' in resp.text
 
