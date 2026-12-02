@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from functools import lru_cache
 
 from app.config import get_settings
@@ -72,6 +73,16 @@ def bucket_id() -> str:
     return get_settings().appwrite_storage_bucket_id
 
 
+def storage_file_id(path: str) -> str:
+    """Детерминированный Appwrite-safe fileId (ровно 36 символов).
+
+    Один и тот же путь всегда даёт один и тот же объект в бакете. Функция
+    живёт на нижнем уровне, чтобы миграция, Storage-адаптер и compat-слой не
+    расходились в идентификаторах.
+    """
+    return ("f_" + hashlib.sha1(path.encode("utf-8")).hexdigest()[:35])[:36]
+
+
 __all__ = [
     "AppwriteNotConfiguredError",
     "bucket_id",
@@ -81,4 +92,5 @@ __all__ = [
     "get_storage",
     "get_users",
     "require_sdk",
+    "storage_file_id",
 ]
