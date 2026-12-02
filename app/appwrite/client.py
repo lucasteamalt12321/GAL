@@ -31,7 +31,8 @@ class AppwriteNotConfiguredError(RuntimeError):
 def require_sdk() -> None:
     if Client is None:
         raise AppwriteNotConfiguredError(
-            "appwrite package is not installed. Add appwrite to requirements and install it."
+            "appwrite package is not installed. "
+            "Add appwrite to requirements and install it."
         )
 
 
@@ -41,7 +42,9 @@ def get_appwrite_client():
     settings = get_settings()
     if not settings.appwrite_configured:
         raise AppwriteNotConfiguredError(
-            "Appwrite is not configured. Set APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID, APPWRITE_API_KEY/APPWRITE_TOKEN."
+            "Appwrite is not configured. "
+            "Set APPWRITE_ENDPOINT, APPWRITE_PROJECT_ID, "
+            "APPWRITE_API_KEY/APPWRITE_TOKEN."
         )
     client = Client()
     client.set_endpoint(settings.appwrite_endpoint)
