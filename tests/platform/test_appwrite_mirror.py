@@ -138,3 +138,8 @@ assert "content-encoding" not in response.headers
 def test_runtime_can_decode_brotli_from_vercel() -> None:
     requirements = REQUIREMENTS.read_text(encoding="utf-8")
     assert any(line.startswith("brotli") for line in requirements.splitlines())
+
+
+def test_mirror_dependencies_include_appwrite_sdk() -> None:
+    requirements = REQUIREMENTS.read_text(encoding="utf-8")
+    assert any(line.startswith("appwrite>=") for line in requirements.splitlines())
