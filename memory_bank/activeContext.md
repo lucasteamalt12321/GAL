@@ -2,6 +2,8 @@
 
 ## Текущий фокус
 
+**2026-12-03 — 503 на `gal.ravva.su` устранён.** Новый деплой `gal-mirror` давал 503 на всём домене из-за `Module not found: appwrite`: в `appwrite/functions/gal-mirror/requirements.txt` отсутствовал Python SDK, хотя `app/services/auth.py` импортирует Appwrite-адаптер безусловно. В requirements добавлен `appwrite>=13.0.0,<14`, артефакт пересобран и активирован deployment **`6b110abca16fc3de519c`**. Проверено: `https://gal.ravva.su/` и `/achievements` — 200, критерии приёмки отображаются; Vercel тоже 200. `last_checked_commit` — `e68584c`.
+
 **2026-12-02 — D41: критерии приёмки достижений добавлены открыто.** По запросу владельца добавлен текст «Достижение принимается, если выполняются хотя бы 3 из 4 условий» и три основания для отклонения. Технический механизм не менялся: создан общий partial `app/templates/partials/acceptance_criteria.html`, он включён в каталог `/achievements`, форму предложения достижения и форму отправки заявки (`achievements/_proof_form.html`). Добавлены только минимальные стили `.acceptance-criteria`; данные, RLS, валидация, сервисы и маршруты не затронуты. Целевые тесты — **139 passed** (submissions + content + features), после добавления проверок текста — **52 passed** в затронутых файлах; Ruff чист. Deliverables: добавлен D41 (вес 1, `completed`), вес D4 6→5, сумма 100. Процент по Deliverables — **92%** (in_progress: D27, D28, D35–D40); прежнее значение 98% в MB было завышено после добавления D35–D40. `last_checked_commit` — `3ec56f7`.
 
 ### TODO по полному cutover'у (обновлён 2026-12-01)
