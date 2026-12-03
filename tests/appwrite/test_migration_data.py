@@ -18,6 +18,7 @@ from scripts.appwrite_migrate_data import (
     _file_id,
     _normalize_value,
     migrate_data,
+    migrate_users,
 )
 
 
@@ -405,3 +406,122 @@ def test_normalize_value_covers_datetime_json_decimal_and_uuid() -> None:
     assert _normalize_value(Decimal("2.50")) == 2.5
     assert _normalize_value(Decimal(3)) == 3
     assert _normalize_value(uid) == str(uid)
+
+
+class FakeSupabaseAuthAdmin:
+    def __init__(self, users: list[Any]) -> None:
+        self.users = users
+
+    def list_users(self, page: int = 1, per_page: int = 1000) -> list[Any]:
+        start = (page - 1) * per_page
+        return self.users[start : start + per_page]
+
+
+class FakeSupabaseWithAuth:
+    def __init__(self, users: list[Any]) -> None:
+        self.auth = SimpleNamespace(admin=FakeSupabaseAuthAdmin(users))
+
+
+class FakeAppwriteUsers:
+    def __init__(self) -> None:
+        self.users: dict[str, dict[str, Any]] = {}
+        self.prefs: dict[str, dict[str, Any]] = {}
+        self.verified: set[str] = set()
+
+    def get(self, uid: str) -> dict[str, Any]:
+        item = self.users.get(uid)
+        if item is None:
+            raise AppwriteException("missing", code=404)
+        return item
+
+    def create(
+        self,
+        uid: str,
+        *,
+        email: str,
+        password: str,
+        name: str,
+    ) -> dict[str, Any]:
+        if uid in self.users:
+            raise AppwriteException("conflict", code=409)
+        self.users[uid] = {
+            "$id": uid,
+            "email": email,
+            "password": password,
+            "name": name,
+        }
+        return self.users[uid]
+
+    def update_email_verification(self, uid: str, value: bool) -> None:
+        if value:
+            self.verified.add(uid)
+
+    def update_prefs(self, uid: str, *, prefs: dict[str, Any]) -> None:
+        self.prefs[uid] = dict(prefs)
+
+
+def _auth_user(
+    uid: str,
+    email: str,
+    *,
+    username: str = "u",
+    display_name: str | None = None,
+) -> SimpleNamespace:
+    metadata = {"username": username}
+    if display_name:
+        metadata["display_name"] = display_name
+    return SimpleNamespace(id=uid, email=email, user_metadata=metadata)
+
+
+def test_migrate_users_preserves_ids_and_sets_initial_password() -> None:
+    source = FakeSupabaseWithAuth(
+        [
+            _auth_user("11111111-1111-4111-8111-111111111111", "a@example.com"),
+            _auth_user(
+                "22222222-2222-4222-8222-222222222222",
+                "b@example.com",
+                display_name="Bee",
+            ),
+        ]
+    )
+    target = FakeAppwriteUsers()
+
+    result = migrate_users(source, target, "12345678", dry_run=False)
+
+    assert result == {"created": 2, "skipped": 0, "errors": 0, "dry-run": 0}
+    assert set(target.users) == {
+        "11111111-1111-4111-8111-111111111111",
+        "22222222-2222-4222-8222-222222222222",
+    }
+    assert (
+        target.users["11111111-1111-4111-8111-111111111111"]["password"] == "12345678"
+    )
+    assert target.users["22222222-2222-4222-8222-222222222222"]["name"] == "Bee"
+    assert target.prefs["22222222-2222-4222-8222-222222222222"]["username"] == "u"
+    assert target.verified == set(target.users)
+
+
+def test_migrate_users_skips_existing_and_never_resets_password() -> None:
+    uid = "11111111-1111-4111-8111-111111111111"
+    source = FakeSupabaseWithAuth([_auth_user(uid, "a@example.com")])
+    target = FakeAppwriteUsers()
+    target.users[uid] = {"$id": uid, "password": "already-changed"}
+
+    result = migrate_users(source, target, "12345678", dry_run=False)
+
+    assert result["skipped"] == 1
+    assert result["created"] == 0
+    assert target.users[uid]["password"] == "already-changed"
+
+
+def test_migrate_users_dry_run_writes_nothing() -> None:
+    source = FakeSupabaseWithAuth(
+        [_auth_user("11111111-1111-4111-8111-111111111111", "a@example.com")]
+    )
+    target = FakeAppwriteUsers()
+
+    result = migrate_users(source, target, "12345678", dry_run=True)
+
+    assert result["dry-run"] == 1
+    assert result["created"] == 0
+    assert target.users == {}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -62,6 +63,11 @@ class State:
         self.storage_errors: dict[str, AppwriteException] = {}
         self.account_errors: dict[str, AppwriteException] = {}
         self.users_errors: dict[str, AppwriteException] = {}
+        self.user_rows: list[dict[str, Any]] = [dict(USER)]
+        self.user_total = 1
+        self.session_rows: list[dict[str, Any]] = [
+            {"$id": "session-1", "userId": "user-123"}
+        ]
         self.conflict_once = False
         self.conflict_always = False
 
@@ -131,7 +137,35 @@ class FakeUsers:
 
     def list(self, queries: list[str] | None = None, total: bool | None = None) -> dict:
         self._record("list", (), {"queries": queries, "total": total})
-        return {"users": [dict(USER)], "total": 1}
+        params = {
+            item["method"]: item["values"][0]
+            for item in (json.loads(query) for query in (queries or []))
+        }
+        offset = int(params.get("offset", 0))
+        limit = int(params.get("limit", 100))
+        return {
+            "users": [
+                dict(item) for item in self.state.user_rows[offset : offset + limit]
+            ],
+            "total": self.state.user_total,
+        }
+
+    def create_jwt(
+        self, user_id: str, session_id: str | None = None, duration: float | None = None
+    ) -> dict[str, Any]:
+        self._record(
+            "create_jwt",
+            (user_id,),
+            {"session_id": session_id, "duration": duration},
+        )
+        return {"jwt": "new-jwt-value"}
+
+    def list_sessions(self, user_id: str, total: bool | None = None) -> dict[str, Any]:
+        self._record("list_sessions", (user_id,), {"total": total})
+        return {
+            "total": len(self.state.session_rows),
+            "sessions": self.state.session_rows,
+        }
 
     def create(
         self,
@@ -284,14 +318,18 @@ def test_sign_in_returns_session_shape_and_passes_password(
     assert set(result) == {"user", "session"}
     assert result["user"]["id"] == "user-123"
     assert result["session"] == {
-        "access_token": SECRET,
-        "refresh_token": SECRET,
-        "expires_in": auth_appwrite.SESSION_TTL_SECONDS,
+        "access_token": "new-jwt-value",
+        "refresh_token": "user-123:session-1",
+        "expires_in": auth_appwrite.JWT_TTL_SECONDS,
     }
     assert fakes.state.accounts[-1].calls == [
         ("create_email_password_session", (EMAIL, SHARED_PASSWORD), {}),
-        ("get", (), {}),
     ]
+    assert (
+        "create_jwt",
+        ("user-123",),
+        {"session_id": "session-1", "duration": None},
+    ) in (fakes.state.users[-1].calls)
 
 
 def test_shared_password_is_not_hardcoded() -> None:
@@ -310,21 +348,36 @@ def test_sign_up_creates_user_prefs_and_session(fakes: SimpleNamespace) -> None:
         ("generated-user-id",),
         {"prefs": {"username": "lucas"}},
     )
-    assert result["session"]["access_token"] == SECRET
+    assert result["session"]["access_token"] == "new-jwt-value"
     assert result["user"]["user_metadata"]["username"] == "lucas"
 
 
-def test_refresh_session_uses_jwt_and_keeps_session_secret(
+def test_refresh_session_renews_jwt_for_active_session(
     fakes: SimpleNamespace,
 ) -> None:
-    result = auth_appwrite.refresh_session(SECRET)
+    refresh = "user-123:session-1"
+    result = auth_appwrite.refresh_session(refresh)
 
     assert result["session"] == {
         "access_token": "new-jwt-value",
-        "refresh_token": SECRET,
+        "refresh_token": refresh,
         "expires_in": auth_appwrite.JWT_TTL_SECONDS,
     }
-    assert fakes.state.accounts[-1].calls[0] == ("create_jwt", (), {})
+    assert result["user"]["id"] == "user-123"
+    assert fakes.state.users[0].calls[0] == (
+        "list_sessions",
+        ("user-123",),
+        {"total": None},
+    )
+
+
+def test_refresh_session_rejects_removed_session(fakes: SimpleNamespace) -> None:
+    fakes.state.session_rows = []
+
+    with pytest.raises(auth_appwrite.AppwriteAuthError) as excinfo:
+        auth_appwrite.refresh_session("user-123:session-1")
+
+    assert excinfo.value.code == "invalid_token"
 
 
 def test_sign_out_recovery_and_password_update(fakes: SimpleNamespace) -> None:
@@ -349,13 +402,31 @@ def test_sign_out_recovery_and_password_update(fakes: SimpleNamespace) -> None:
 def test_admin_users_api_shapes_and_pagination(fakes: SimpleNamespace) -> None:
     assert auth_appwrite.get_user_by_id("user-123")["id"] == "user-123"
 
-    listed = auth_appwrite.list_users(page=2, per_page=10)
+    listed = auth_appwrite.list_users(page=1, per_page=10)
     assert listed == {"total": 1, "users": [auth_appwrite.get_user_by_id("user-123")]}
     list_call = next(call for call in fakes.state.users[-2].calls if call[0] == "list")
     queries = list_call[2]["queries"]
-    assert Query.offset(10) in queries
+    assert Query.offset(0) in queries
     assert Query.limit(10) in queries
-    assert list_call[2]["total"] is True
+    assert list_call[2]["total"] is None
+
+
+def test_list_users_assembles_supabase_sized_pages(fakes: SimpleNamespace) -> None:
+    fakes.state.user_rows = [{**USER, "$id": f"user-{index}"} for index in range(250)]
+    fakes.state.user_total = 250
+
+    listed = auth_appwrite.list_users(page=2, per_page=150)
+
+    assert listed["total"] == 250
+    assert [item["id"] for item in listed["users"]] == [
+        f"user-{index}" for index in range(150, 250)
+    ]
+    list_calls = [call for call in fakes.state.users[-1].calls if call[0] == "list"]
+    assert [call[2]["queries"] for call in list_calls] == [
+        [Query.offset(100), Query.limit(100)],
+        [Query.offset(200), Query.limit(100)],
+    ]
+    assert all(call[2]["total"] is None for call in list_calls)
 
     created = auth_appwrite.create_user(EMAIL, SHARED_PASSWORD, {"username": "new"})
     assert created["user_id"] == "generated-user-id"

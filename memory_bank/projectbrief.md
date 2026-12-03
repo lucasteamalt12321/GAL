@@ -163,9 +163,9 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 | D32 | Обновление текста достижения #71 «Я тоже писатель!» | completed | 1 |
 | D33 | BT-рейтинг в каталоге и очки за прохождение в карточке | completed | 1 |
 | D34 | Переписанные формулировки шести достижений после аудита | completed | 1 |
-| D35 | Миграция БД на self-hosted Appwrite (схема, скрипты, адаптер) | in_progress | 1 |
-| D36 | Appwrite: схема, бакет `proofs`, права и генерация ID | in_progress | 1 |
-| D37 | Appwrite: перенос 277 строк и 28 файлов Storage | in_progress | 1 |
+| D35 | Миграция БД на self-hosted Appwrite (схема, скрипты, адаптер) | completed | 1 |
+| D36 | Appwrite: схема, бакет `proofs`, права и генерация ID | completed | 1 |
+| D37 | Appwrite: перенос 285 строк и 28 файлов Storage | completed | 1 |
 | D38 | Appwrite: write-RPC и бизнес-логика на Python | in_progress | 1 |
 | D39 | Appwrite: Auth/LTHub и временная страница сброса пароля | in_progress | 1 |
 | D40 | Полный cutover, живые проверки и откат по флагу | in_progress | 1 |
@@ -318,3 +318,15 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 **Сделано.** На проде обновлены только тексты achievement #68, #70, #69, #51, #50, #36. Уточнение владельца учтено: #68 — это уровень именно в режиме 2 Player (два игрока управляют одновременно), а не почерёдное прохождение; #50 — сообщение прямо говорит, что автор ушёл в туалет (смысл, потерянный при D19 заменой на «по личной надобности»), но без грубого просторечия. У #36 изменились только требования — название и описание остались прежними. PATCH через PostgREST service role: шесть ответов HTTP 204; живой GET всех шести страниц через `gal.ravva.su` с `Accept-Encoding: identity` подтвердил точное совпадение title/description/requirements. Статусы, категории, автор, даты, оценки и BT не трогались, пересчёт не требовался; триггер 036 перерегистрировал отпечатки. SQL-эквивалент — `migrations/044_content_formulation_audit.sql`.
 
 **Особость исполнения.** Локальных Supabase-секретов нет, поэтому PATCH выполнен временной версией Appwrite Function `gal-mirror` через её env; секреты не выводились. Попытка с `Prefer: return=representation` уперлась в read timeout Supabase (D21), после чего тот же PATCH с `Prefer: return=minimal` прошёл за 3 с. Активный deployment возвращён к исходному коду (`6b0da5ea905a52bc06da`, архив 120449 байт, SHA-256 совпадает с исходным). Коммит, пуш и деплой Vercel не выполнялись. Deliverables: добавлен D34 (вес 1), D5 уменьшен 7→6, сумма весов 100; процент остаётся **98%** (D27, D28 `in_progress`). `last_checked_commit` — `3c2b4e2f`.
+
+## Примечание к D35–D40 (2026-12-03) — миграция на self-hosted Appwrite
+
+**Заведены** 2026-12-01 по решению владельца о полном cutover с Supabase на self-hosted Appwrite. Ранее D20/D21 описывали только зеркало поверх Supabase; D35–D40 расширяют scope до собственных БД, Auth, Storage и серверной бизнес-логики.
+
+**Состояние на 2026-12-03.** D35, D36 и D37 закрыты, D38–D40 остаются `in_progress`. Provision выполнен: база `gal`, бакет `proofs`, 17 коллекций, колонки и индексы. Данные перенесены и сверены: **285 строк** во всех 17 таблицах, **28** proof-файлов (`23896720` байт), **8** пользователей Auth с исходными UUID и `emailVerification=True`. Для коллекций `achievements.description`/`requirements` размер уменьшен до 4096 из-за лимита Appwrite на строковые колонки (фактические максимумы — 264 и 324 символа). SQL-RPC и триггерная логика перенесены в Python (`app/services/rpc/`, 16 обработчиков), RLS заменена серверными проверками, приватный Storage отдаётся через `/storage/proofs/...`.
+
+**Auth.** Appwrite 2.7 при входе по email/паролю возвращает cookie-сессию без `secret`, поэтому адаптер хранит `refresh_token` как `userId:sessionId`, выпускает короткоживущий JWT через Admin API `Users.create_jwt` и проверяет активность сессии через `Users.list_sessions`. Smoke-проверка входа/refresh/get_user/cleanup для мигрированного аккаунта пройдена.
+
+**Остаток.** D38 — финальная проверка write-RPC на живых сценариях; D39 — живая проверка LTHub и временной страницы сброса пароля; D40 — переключение `DATABASE_BACKEND`/`AUTH_BACKEND`, деплой Vercel и `gal-mirror`, живые проверки и откат по флагу. Переключение backend и деплой выполняются только после явного разрешения владельца. D27/D28 остаются `in_progress` до живых UI-проверок отправки прохождения.
+
+**Процент по Deliverables: 95%** (in_progress: D27, D28, D38, D39, D40 — суммарный вес 5). `last_checked_commit` — см. `progress.md`.

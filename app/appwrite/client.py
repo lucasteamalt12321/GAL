@@ -3,6 +3,12 @@
 Модуль намеренно не зависит от ``app.database`` и ``app.services``: его
 импортируют и адаптер БД, и Auth/Storage-сервисы, поэтому он находится на
 самом нижнем уровне графа зависимостей.
+
+Appwrite 2.7+ перевёл базы на ``tablesdb``. Ключи, выданные на новый проект,
+обычно содержат ``tables.*``/``rows.*``/``columns.*`` scopes и не содержат
+legacy ``collections.*``/``documents.*``, поэтому ``get_databases`` отдаёт
+``TablesDBDatabasesAdapter`` поверх ``TablesDB``. Legacy-вызовы в остальном
+коде остаются прежними.
 """
 
 from __future__ import annotations
@@ -14,14 +20,16 @@ from app.config import get_settings
 
 try:
     from appwrite.client import Client
-    from appwrite.services.databases import Databases
     from appwrite.services.storage import Storage
+    from appwrite.services.tables_db import TablesDB
     from appwrite.services.users import Users
 except ImportError:  # pragma: no cover - package may be absent in some envs
     Client = None  # type: ignore[assignment]
-    Databases = None  # type: ignore[assignment]
+    TablesDB = None  # type: ignore[assignment]
     Storage = None  # type: ignore[assignment]
     Users = None  # type: ignore[assignment]
+
+from app.appwrite.tables_adapter import TablesDBDatabasesAdapter
 
 
 class AppwriteNotConfiguredError(RuntimeError):
@@ -53,9 +61,9 @@ def get_appwrite_client():
     return client
 
 
-def get_databases():
+def get_databases() -> TablesDBDatabasesAdapter:
     require_sdk()
-    return Databases(get_appwrite_client())
+    return TablesDBDatabasesAdapter(TablesDB(get_appwrite_client()))
 
 
 def get_storage():

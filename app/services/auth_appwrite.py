@@ -7,15 +7,14 @@
 Контракт сессий:
 
 * ``sign_in_with_password``/``sign_up`` возвращают ``{"user": ..., "session": ...}``;
-* ``access_token`` — это ``session.secret`` из ответа Appwrite. SDK 13.6.1 не
-  собирает ``userId:`` префикс сам (``Client.set_session`` только проставляет
-  ``x-appwrite-session``), поэтому наружу отдаётся сырой secret;
-* ``refresh_token`` — та же самая сессия (Appwrite не выдает отдельный refresh
-  token). ``refresh_session`` создаёт новый JWT через ``Account.create_jwt``
-  (JWT живёт 15 минут) и возвращает его как ``access_token``;
-* ``get_user`` принимает оба вида токена: session secret (без трёх частей через
-  точку) и JWT. Для JWT дополнительно выставляется ``x-appwrite-jwt``, для всех
-  токенов — ``x-appwrite-session`` по контракту адаптера.
+* ``access_token`` — короткоживущий Appwrite JWT (15 минут), выпущенный через
+  Admin API ``Users.create_jwt`` для созданной сессии;
+* ``refresh_token`` — строка ``userId:sessionId``; Appwrite 2.7 при входе по
+  email/паролю не отдаёт session secret, а работает с cookie-сессией, поэтому
+  сервер хранит идентификаторы сессии и выпускает новый JWT через admin API;
+* ``refresh_session`` проверяет, что сессия ещё активна, и выпускает новый JWT;
+* ``get_user`` принимает JWT; для него выставляются ``x-appwrite-jwt`` и
+  ``x-appwrite-session``, чтобы запрос работал и с Account, и с compat-клиентом.
 
 Общий пароль мигрируемых пользователей в модуль не вшит: его передаёт
 вызывающий код аргументом ``password`` в ``sign_in_with_password``, ``sign_up``,
@@ -250,7 +249,7 @@ def _public_client(session: str | None = None) -> Any:
     if session:
         client.set_session(session)
         if _looks_like_jwt(session) and hasattr(client, "set_jwt"):
-            # Токен после refresh_session — JWT, а не session secret.
+            # access_token — короткоживущий JWT из Users.create_jwt.
             client.set_jwt(session)
     return client
 
@@ -355,20 +354,44 @@ def get_user_by_id(uid: str) -> dict[str, Any]:
     return _normalize_user(_call(_users().get, uid))
 
 
+def _create_jwt(uid: str, session_id: str | None = None) -> str:
+    """Create a short-lived Appwrite JWT for an already authenticated user."""
+    payload = _as_dict(_call(_users().create_jwt, uid, session_id=session_id or None))
+    jwt = _get(payload, "jwt", "token", "secret")
+    if not jwt:
+        raise AppwriteAuthError(
+            "Appwrite did not return a JWT", code="session_missing", status=0
+        )
+    return str(jwt)
+
+
 def sign_in_with_password(email: str, password: str) -> dict[str, Any]:
-    """Вход по email/паролю; пароль передаётся вызывающим кодом явно."""
+    """Вход по email/паролю; пароль передаётся вызывающим кодом явно.
+
+    Appwrite 2.7 returns an empty session ``secret``; browser sessions are
+    cookie-based. The server therefore keeps the session id for refresh and
+    issues a normal Appwrite JWT through the admin Users API for API calls.
+    """
     if not email or not password:
         raise AppwriteAuthValidationError("Email and password are required")
     account = _account()
     session = _as_dict(_call(account.create_email_password_session, email, password))
-    user_raw = _get(session, "user")
-    if user_raw is None:
-        user_raw = _call(account.get)
-    return _session_result(
-        session,
-        _normalize_user(user_raw),
-        default_expires_in=SESSION_TTL_SECONDS,
-    )
+    uid = str(_get(session, "userId", "user_id", default="") or "")
+    session_id = str(_get(session, "$id", "id", default="") or "")
+    if not uid or not session_id:
+        raise AppwriteAuthError(
+            "Appwrite did not return a usable session",
+            code="session_missing",
+            status=0,
+        )
+    return {
+        "user": get_user_by_id(uid),
+        "session": {
+            "access_token": _create_jwt(uid, session_id),
+            "refresh_token": f"{uid}:{session_id}",
+            "expires_in": JWT_TTL_SECONDS,
+        },
+    }
 
 
 def sign_up(
@@ -396,28 +419,32 @@ def sign_out(jwt: str) -> dict[str, bool]:
 
 
 def refresh_session(refresh_token: str) -> dict[str, Any]:
-    """Обновляет access-token из session secret через ``Account.create_jwt``.
+    """Обновляет короткоживущий JWT по серверной сессии Appwrite.
 
-    Appwrite не выдаёт отдельный refresh token, поэтому ``refresh_token``
-    остаётся прежним session secret, а короткоживущий JWT (15 мин) становится
-    новым ``access_token``. ``get_user`` умеет проверять оба вида токена.
+    ``refresh_token`` имеет форму ``userId:sessionId``. Сессия проверяется
+    через Admin API (удалённая сессия не должна продлеваться), затем для неё
+    выпускается новый JWT.
     """
     if not refresh_token:
         raise AppwriteAuthValidationError("Missing refresh token")
-    account = _account(refresh_token)
-    payload = _as_dict(_call(account.create_jwt))
-    jwt = _get(payload, "jwt", "token", "secret")
-    if not jwt:
+    uid, separator, session_id = refresh_token.partition(":")
+    if not separator or not uid or not session_id:
+        raise AppwriteAuthValidationError("Malformed refresh token")
+    listed = _as_dict(_call(_users().list_sessions, uid))
+    active = {
+        str(_get(item, "$id", "id", default="") or "")
+        for item in (listed.get("sessions") or [])
+    }
+    if session_id not in active:
         raise AppwriteAuthError(
-            "Appwrite did not return a JWT", code="session_missing", status=0
+            "Session is no longer active", code="invalid_token", status=401
         )
-    user = _normalize_user(_call(account.get))
     return {
-        "user": user,
+        "user": get_user_by_id(uid),
         "session": {
-            "access_token": str(jwt),
+            "access_token": _create_jwt(uid, session_id),
             "refresh_token": refresh_token,
-            "expires_in": _expires_in(payload, JWT_TTL_SECONDS),
+            "expires_in": JWT_TTL_SECONDS,
         },
     }
 
@@ -437,18 +464,52 @@ def update_password(jwt: str, new_password: str) -> dict[str, Any]:
     return _normalize_user(_call(_account(jwt).update_password, new_password))
 
 
+_USERS_PAGE_SIZE = 100
+
+
 def list_users(page: int = 1, per_page: int = 100) -> dict[str, Any]:
-    """``Users.list`` c ``total`` и пагинацией (``page`` — с единицы)."""
-    if page < 1 or not 1 <= per_page <= 100:
+    """``Users.list`` c ``total`` и пагинацией (``page`` — с единицы).
+
+    Appwrite limits one ``Users.list`` response to 100 users and rejects an
+    explicit ``total`` flag in SDK 13.6 + server 2.7 (the bool is sent as
+    ``True``/``False``). Bigger Supabase-shaped pages are assembled from
+    several 100-user calls; ``total`` is returned by the server by default.
+    """
+    if page < 1 or not 1 <= per_page <= 1000:
         raise AppwriteAuthValidationError("Invalid pagination arguments")
-    queries = [Query.offset((page - 1) * per_page), Query.limit(per_page)]
-    result = _as_dict(_call(_users().list, queries=queries, total=True))
-    users = [_normalize_user(item) for item in (result.get("users") or [])]
-    try:
-        total = int(result.get("total", len(users)))
-    except (TypeError, ValueError):
-        total = len(users)
-    return {"total": total, "users": users}
+    start = (page - 1) * per_page
+    chunk_size = min(_USERS_PAGE_SIZE, per_page)
+    first_chunk, skip = divmod(start, chunk_size)
+    users: list[dict[str, Any]] = []
+    total: int | None = None
+    remaining = per_page
+    chunk = first_chunk
+    service = _users()
+
+    while remaining > 0:
+        queries = [
+            Query.offset(chunk * chunk_size),
+            Query.limit(chunk_size),
+        ]
+        result = _as_dict(_call(service.list, queries=queries))
+        if total is None:
+            try:
+                total = int(result.get("total", 0))
+            except (TypeError, ValueError):
+                total = 0
+        batch = [_normalize_user(item) for item in (result.get("users") or [])]
+        raw_len = len(batch)
+        if skip:
+            batch = batch[skip:]
+            skip = 0
+        take = batch[:remaining]
+        users.extend(take)
+        remaining -= len(take)
+        if raw_len < chunk_size:
+            break
+        chunk += 1
+
+    return {"total": total or len(users), "users": users}
 
 
 def create_user(

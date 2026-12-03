@@ -125,8 +125,11 @@ COLLECTIONS: list[Collection] = [
         attributes=[
             Attr("integer", "id", True),
             Attr("string", "title", True, size=255),
-            Attr("string", "description", False, default="", size=10000),
-            Attr("string", "requirements", False, default="", size=10000),
+            # Appwrite caps the total string size of all columns per table
+            # (observed ~16 KB). Real Supabase maxima are 264/324 chars, so
+            # 4 KB each keeps wide headroom while staying under the cap.
+            Attr("string", "description", False, default="", size=4096),
+            Attr("string", "requirements", False, default="", size=4096),
             Attr("integer", "category_id", False),
             Attr("string", "creator_id", True, size=36),
             Attr(

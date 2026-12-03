@@ -21,7 +21,7 @@ from typing import Any
 from uuid import UUID
 
 from app.config import get_settings
-from app.database.appwrite import get_databases, get_storage
+from app.database.appwrite import get_databases, get_storage, get_users
 from app.services import auth as auth_service
 
 try:
@@ -597,10 +597,11 @@ def migrate_storage(
 
 
 def collection_count(databases, db_id: str, collection: str) -> int | None:
+    # Do not pass ``total=True``: the Python SDK serialises the bool as
+    # ``True``/``False`` and Appwrite 2.7 rejects it. The server returns
+    # ``total`` by default, so a plain list call is enough.
     try:
-        result = databases.list_documents(
-            db_id, collection, queries=[Query.limit(1)], total=True
-        )
+        result = databases.list_documents(db_id, collection, queries=[Query.limit(1)])
     except TypeError:
         try:
             result = databases.list_documents(db_id, collection)
@@ -705,6 +706,100 @@ def migrate_data(
     return total
 
 
+def _user_field(user: Any, name: str, default: Any = None) -> Any:
+    if isinstance(user, dict):
+        return user.get(name, default)
+    return getattr(user, name, default)
+
+
+def fetch_supabase_users(supabase, page_size: int = 1000) -> list[Any]:
+    """Read every Supabase Auth user through the service-role Admin API."""
+    users: list[Any] = []
+    page = 1
+    while page <= 50:
+        batch = supabase.auth.admin.list_users(page=page, per_page=page_size)
+        batch = list(batch or [])
+        users.extend(batch)
+        if len(batch) < page_size:
+            break
+        page += 1
+    return users
+
+
+def migrate_users(
+    supabase,
+    users,
+    password: str,
+    dry_run: bool,
+) -> dict[str, int]:
+    """Create Appwrite Auth users with the original Supabase ids.
+
+    Preserving ids is required because ``profiles.id`` and every FK still point
+    at the Supabase UUID. Existing Appwrite users are left untouched, so a
+    rerun never resets a password a person has already changed.
+    """
+    stats = {"created": 0, "skipped": 0, "errors": 0, "dry-run": 0}
+    try:
+        source_users = fetch_supabase_users(supabase)
+    except CLIENT_ERRORS as exc:
+        print(f"[error] cannot list Supabase users: {_safe_error(exc)}")
+        stats["errors"] += 1
+        return stats
+
+    print(f"[migrate] auth users: {len(source_users)} users")
+    for user in source_users:
+        uid = str(_user_field(user, "id", "") or "")
+        email = str(_user_field(user, "email", "") or "")
+        if not uid or not email:
+            stats["errors"] += 1
+            print("  [error] user without id or email")
+            continue
+        metadata = _user_field(user, "user_metadata", {}) or {}
+        if not isinstance(metadata, dict):
+            metadata = {}
+        name = str(metadata.get("display_name") or metadata.get("username") or email)[
+            :128
+        ]
+
+        if dry_run:
+            print(f"  [dry-run] user {uid} <{email}>")
+            stats["dry-run"] += 1
+            continue
+        try:
+            users.get(uid)
+            print(f"  [ok] user {uid} (already exists)")
+            stats["skipped"] += 1
+            continue
+        except AppwriteException as exc:
+            if not _is_missing(exc):
+                stats["errors"] += 1
+                print(f"  [error] user {uid}: {_safe_error(exc)}")
+                continue
+        try:
+            users.create(uid, email=email, password=password, name=name)
+            try:
+                users.update_email_verification(uid, True)
+            except AppwriteException as exc:
+                print(
+                    f"  [warn] user {uid}: cannot mark email verified: "
+                    f"{_safe_error(exc)}"
+                )
+            if metadata:
+                try:
+                    users.update_prefs(uid, prefs=dict(metadata))
+                except AppwriteException as exc:
+                    print(
+                        f"  [warn] user {uid}: cannot store metadata: "
+                        f"{_safe_error(exc)}"
+                    )
+            print(f"  [created] user {uid} <{email}>")
+            stats["created"] += 1
+        except AppwriteException as exc:
+            stats["errors"] += 1
+            print(f"  [error] user {uid}: {_safe_error(exc)}")
+    return stats
+
+
 def main(argv: list[str] | None = None, **clients: Any) -> int:
     parser = argparse.ArgumentParser(
         description="Migrate GAL data from Supabase to Appwrite"
@@ -714,14 +809,35 @@ def main(argv: list[str] | None = None, **clients: Any) -> int:
         "--tables", default="", help="Comma-separated Supabase table names to migrate"
     )
     parser.add_argument("--page-size", type=int, default=PAGE_SIZE)
+    parser.add_argument(
+        "--skip-users", action="store_true", help="Do not copy Supabase Auth users"
+    )
     args = parser.parse_args(argv)
+
+    supabase = clients.pop("supabase", None)
+    if supabase is None:
+        supabase = auth_service.new_service_client()
+    appwrite_users = clients.pop("users", None)
+    if appwrite_users is None:
+        appwrite_users = get_users()
+
     result = migrate_data(
+        supabase=supabase,
         dry_run=args.dry_run,
         tables=[name for name in args.tables.split(",") if name.strip()],
         page_size=args.page_size,
         **clients,
     )
-    return 0 if result["ok"] else 1
+    user_result = {"errors": 0}
+    if not args.skip_users:
+        user_result = migrate_users(
+            supabase,
+            appwrite_users,
+            get_settings().appwrite_initial_password,
+            dry_run=args.dry_run,
+        )
+    ok = result["ok"] and user_result["errors"] == 0
+    return 0 if ok else 1
 
 
 if __name__ == "__main__":
