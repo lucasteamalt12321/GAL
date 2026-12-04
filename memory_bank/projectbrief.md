@@ -167,7 +167,7 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 | D36 | Appwrite: схема, бакет `proofs`, права и генерация ID | completed | 1 |
 | D37 | Appwrite: перенос 285 строк и 28 файлов Storage | completed | 1 |
 | D38 | Appwrite: write-RPC и бизнес-логика на Python | completed | 1 |
-| D39 | Appwrite: Auth/LTHub и временная страница сброса пароля | in_progress | 1 |
+| D39 | Appwrite: Auth/LTHub; страница первичной установки пароля готова, остался живой LTHub OAuth | in_progress | 1 |
 | D40 | Полный cutover, живые проверки и откат по флагу | completed | 1 |
 | D41 | Критерии приёмки достижений: открытая памятка в каталоге и формах заявки (только текст) | completed | 1 |
 | D42 | Консолидация категорий достижений: 12 → 5, slug-редиректы и обязательная категория | completed | 1 |
@@ -334,8 +334,8 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 
 **Состояние на 2026-12-04.** D35–D38 и D40 закрыты, D39 остаётся `in_progress` (LTHub OAuth живьём не проверен — нет внешних кредов). Provision выполнен: база `gal`, бакет `proofs`, 17 коллекций, колонки и индексы. Финальное состояние данных: **320 строк** во всех 17 таблицах, **31 внутренний proof-файл** (9 `storage_path` — внешние ссылки), **9 пользователей Auth** с исходными UUID и `emailVerification=True`. Для коллекций `achievements.description`/`requirements` размер уменьшен до 4096 из-за лимита Appwrite на строковые колонки (фактические максимумы — 264 и 324 символа). SQL-RPC и триггерная логика перенесены в Python (`app/services/rpc/`, 16 обработчиков), RLS заменена серверными проверками, приватный Storage отдаётся через `/storage/proofs/...`.
 
-**Прод-переключение (2026-12-04, D40).** Vercel production (deployment `aaa3aef`, alias `gal-inky.vercel.app`) и `gal-mirror` (deployment `6b12e54f9bfeab450f6a`) переведены на `DATABASE_BACKEND=appwrite`, `AUTH_BACKEND=appwrite`; env `APPWRITE_*` заданы в обоих окружениях. Живые smoke на `gal.ravva.su` и `gal-inky.vercel.app`: `/health`, `/`, `/achievements`, `/leaderboard`, `/users/BritishBus`, `/achievements/74`, `/auth/login` — 200; proof proxy отдаёт sha256-совпадающие файлы; вход BritishBus (`12345678`) редиректит на `/auth/force-reset`. `/health` теперь показывает `backends.database`/`backends.auth`. Откат — смена двух флагов на `supabase` (live-проверка Supabase из локальной сети недоступна из-за DNS/таймаутов; исторически backend работал на проде).
+**Прод-переключение (2026-12-04, D40).** Vercel production (deployment `aaa3aef`, alias `gal-inky.vercel.app`) и `gal-mirror` (deployment `6b12eadfcd9f57cc3fa0`) переведены на `DATABASE_BACKEND=appwrite`, `AUTH_BACKEND=appwrite`; env `APPWRITE_*` заданы в обоих окружениях. Живые smoke на `gal.ravva.su` и `gal-inky.vercel.app`: `/health`, `/`, `/achievements`, `/leaderboard`, `/users/BritishBus`, `/achievements/74`, `/auth/login` — 200; proof proxy отдаёт sha256-совпадающие файлы; на момент cutover вход BritishBus (`12345678`) редиректил на `/auth/force-reset` (после очистки паролей 2026-12-04 старый пароль отклоняется, новый задаётся через `/auth/reset-password`). `/health` теперь показывает `backends.database`/`backends.auth`. Откат — смена двух флагов на `supabase` (live-проверка Supabase из локальной сети недоступна из-за DNS/таймаутов; исторически backend работал на проде).
 
-**Остаток.** D39 — живая проверка LTHub OAuth (нужны внешние креды). Страница сброса пароля и вход с временным паролем проверены. D27/D28 остаются `in_progress` до живых UI-проверок отправки прохождения.
+**Остаток.** D39 — живая проверка LTHub OAuth (нужны внешние креды). Очистка паролей всех 9 пользователей и страница `/auth/reset-password` проверены живьём (установка, отказ при уже заданном пароле, вход новым паролем). D27/D28 остаются `in_progress` до живых UI-проверок отправки прохождения.
 
 **Процент по Deliverables: 99%** (in_progress: D27, D28, D39 — суммарный вес 3). `last_checked_commit` — см. `progress.md`.
