@@ -154,7 +154,12 @@ def test_edit_post_calls_service(monkeypatch) -> None:
     monkeypatch.setattr(achievements_service, "update_achievement", _update)
     resp = client.post(
         "/achievements/5/edit",
-        data={"title": "New title", "description": "d", "requirements": "r"},
+        data={
+            "title": "New title",
+            "description": "d",
+            "requirements": "r",
+            "category_id": "1",
+        },
         follow_redirects=False,
     )
     assert resp.status_code == 303

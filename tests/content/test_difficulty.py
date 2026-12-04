@@ -81,6 +81,7 @@ def test_create_passes_harder_count(monkeypatch) -> None:
             "title": "New one",
             "external_url": "https://example.org/proof",
             "harder_count": "1",
+            "category_id": "1",
         },
         follow_redirects=False,
     )

@@ -21,8 +21,8 @@
     </label>
     <label class="field">
       <span class="field-label">Категория</span>
-      <select name="category_id">
-        <option value="">— не выбрана —</option>
+      <select name="category_id" required>
+        <option value="" disabled {% if not category_id %}selected{% endif %}>— выберите категорию —</option>
         {% for c in categories %}
           <option value="{{ c.id }}" {% if category_id|string == c.id|string %}selected{% endif %}>{{ c.name }}</option>
         {% endfor %}

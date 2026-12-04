@@ -1,7 +1,7 @@
 import logging
 import math
 from typing import Annotated
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -185,6 +185,12 @@ def list_page(
         sort = achievements_service.SORT_RANK
     if rating not in achievements_service.ALLOWED_RATINGS:
         rating = achievements_service.RATING_ALL
+    canonical_category = achievements_service.CATEGORY_SLUG_ALIASES.get(category or "")
+    if canonical_category is not None:
+        params = dict(request.query_params)
+        params["category"] = canonical_category
+        redirect_url = request.url.replace(query=urlencode(params))
+        return RedirectResponse(str(redirect_url), status_code=301)
     query = (q or "").strip()[:100]
     page = max(1, page)
     categories = achievements_service.list_categories()
@@ -300,6 +306,23 @@ def create(
             name=CREATE_TEMPLATE,
             context=_create_context(
                 error=field_error,
+                title=title,
+                description=description,
+                requirements=requirements,
+                category_id=category_id,
+                external_url=external_url,
+                scale=scale,
+                harder_count=harder_count,
+                **claim_state,
+            ),
+        )
+
+    if parsed_category is None:
+        return templates.TemplateResponse(
+            request=request,
+            name=CREATE_TEMPLATE,
+            context=_create_context(
+                error="Выберите категорию.",
                 title=title,
                 description=description,
                 requirements=requirements,
@@ -539,6 +562,22 @@ def edit(
                 submit_label="Сохранить изменения",
             ),
         )
+    parsed_category = _parse_category_id(category_id)
+    if parsed_category is None:
+        return templates.TemplateResponse(
+            request=request,
+            name=EDIT_TEMPLATE,
+            context=_form_context(
+                error="Выберите категорию.",
+                title=title,
+                description=description,
+                requirements=requirements,
+                category_id=category_id,
+                achievement=item,
+                action=f"/achievements/{achievement_id}/edit",
+                submit_label="Сохранить изменения",
+            ),
+        )
     try:
         achievements_service.update_achievement(
             request,
@@ -546,7 +585,7 @@ def edit(
             title=title,
             description=description,
             requirements=requirements,
-            category_id=_parse_category_id(category_id),
+            category_id=parsed_category,
         )
     except achievements_service.ACHIEVEMENT_ERRORS as exc:
         return templates.TemplateResponse(

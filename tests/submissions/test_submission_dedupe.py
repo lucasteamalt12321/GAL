@@ -875,6 +875,7 @@ def test_failed_proof_rolls_back_just_created_achievement(
             "requirements": "Требования",
             "harder_count": "1",
             "external_url": "https://example.org/proof",
+            "category_id": "1",
         },
         follow_redirects=False,
     )

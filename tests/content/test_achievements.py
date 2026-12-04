@@ -72,7 +72,7 @@ def test_list_page_shows_achievement(monkeypatch) -> None:
     monkeypatch.setattr(
         achievements_service,
         "list_categories",
-        lambda: [{"id": 1, "name": "Chess", "slug": "chess"}],
+        lambda: [{"id": 1, "name": "Обучение и интеллект", "slug": "learning"}],
     )
     monkeypatch.setattr(
         achievements_service,
@@ -625,12 +625,12 @@ def test_catalog_links_preserve_search_rating_category_and_sort(monkeypatch) -> 
     monkeypatch.setattr(
         achievements_service,
         "list_categories",
-        lambda: [{"id": 1, "name": "Chess", "slug": "chess"}],
+        lambda: [{"id": 1, "name": "Обучение и интеллект", "slug": "learning"}],
     )
     monkeypatch.setattr(achievements_service, "list_achievements", lambda **_: ([], 50))
 
     resp = client.get(
-        "/achievements?category=chess&sort=new&rating=rated&q=water&page=2"
+        "/achievements?category=learning&sort=new&rating=rated&q=water&page=2"
     )
 
     assert resp.status_code == 200
@@ -639,7 +639,7 @@ def test_catalog_links_preserve_search_rating_category_and_sort(monkeypatch) -> 
         for link in re.findall(r'href="([^"]+)"', resp.text)
     ]
     assert {
-        "category": ["chess"],
+        "category": ["learning"],
         "sort": ["new"],
         "rating": ["rated"],
         "page": ["1"],
@@ -650,6 +650,24 @@ def test_catalog_links_preserve_search_rating_category_and_sort(monkeypatch) -> 
         "rating": ["rated"],
         "page": ["1"],
     } in queries
+
+
+def test_catalog_redirects_legacy_category_slug() -> None:
+    resp = client.get(
+        "/achievements?category=geometry-dash&sort=new&rating=rated&q=water&page=2",
+        follow_redirects=False,
+    )
+
+    assert resp.status_code == 301
+    location = urlsplit(resp.headers["location"])
+    assert location.path == "/achievements"
+    assert parse_qs(location.query) == {
+        "category": ["games"],
+        "sort": ["new"],
+        "rating": ["rated"],
+        "q": ["water"],
+        "page": ["2"],
+    }
 
 
 def test_catalog_rated_filter_runs_before_pagination(monkeypatch) -> None:
@@ -721,6 +739,28 @@ def test_create_post_blocked_without_evaluation(monkeypatch) -> None:
 
     assert resp.status_code == 200
     assert "Сначала пройдите и оцените" in resp.text
+    assert calls == []
+
+
+def test_create_requires_category(monkeypatch) -> None:
+    _login(monkeypatch)
+    monkeypatch.setattr(achievements_service, "has_user_evaluation", lambda _r: True)
+    monkeypatch.setattr(achievements_service, "list_categories", list)
+    calls: list[str] = []
+    monkeypatch.setattr(
+        achievements_service,
+        "create_achievement",
+        lambda *_a, **_k: calls.append("called") or {"id": 99},
+    )
+
+    resp = client.post(
+        "/achievements/create",
+        data={"title": "My achievement", "category_id": ""},
+        follow_redirects=False,
+    )
+
+    assert resp.status_code == 200
+    assert "Выберите категорию." in resp.text
     assert calls == []
 
 

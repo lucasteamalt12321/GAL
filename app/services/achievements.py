@@ -96,6 +96,23 @@ RATING_RATED = "rated"
 ALLOWED_RATINGS = (RATING_ALL, RATING_RATED)
 CREATOR_VISIBLE_STATUSES = ("published", "pending")
 
+# Старые slug'и после консолидации категорий (миграция 045). Каталог
+# редиректит их на актуальные, чтобы не ломать закладки и внешние ссылки.
+CATEGORY_SLUG_ALIASES = {
+    "geometry-dash": "games",
+    "minecraft": "games",
+    "music": "creativity-tech",
+    "piano": "creativity-tech",
+    "chess": "learning",
+    "programming": "creativity-tech",
+    "education": "learning",
+    "science": "learning",
+    "other": "community",
+    "creativity": "creativity-tech",
+    "sport-health": "lifestyle",
+    "household": "lifestyle",
+}
+
 
 def list_categories() -> list[dict]:
     client = auth_service.new_anon_client()

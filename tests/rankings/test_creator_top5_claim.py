@@ -83,6 +83,7 @@ def _form(**extra) -> dict:
         "requirements": "Требования",
         "harder_count": "1",
         "external_url": "https://example.org/proof",
+        "category_id": "1",
     }
     data.update(extra)
     return data

@@ -195,6 +195,7 @@ python scripts/bt_experiment.py         # синтетический экспе�
 - `034_creator_top5_claim.sql` — заявка в топ-5 при создании достижения.
 - `035_completion_comment.sql` — комментарий к заявке на прохождение (`achievement_completions.comment`), RPC `set_completion_comment` и `remove_completion_proofs`, публичные RPC прошедших пересозданы с колонкой `comment`. **Применена к проду 2026-11-24.**
 - `036_submission_fingerprints.sql` — технический запрет идентичных заявок (D25): `submission_attempt`, `proofs.content_hash`, реестр `submission_fingerprints`, service-role RPC `submit_completion_with_proofs`, backfill и отзыв прямых INSERT у клиентских ролей. **К проде не применяется: требуется решение владельца; перед применением — `scripts/backfill_proof_hashes.py`.**
+- `045_category_consolidation.sql` — консолидация категорий (D42): 12 категорий сведены к 5 (`games`, `creativity-tech`, `learning`, `lifestyle`, `community`), достижения перенесены по slug-карте, пустые и старые категории удалены; старые URL-фильтры редиректят в приложении. Применена к проду 2026-12-04.
 
 Применение:
 
