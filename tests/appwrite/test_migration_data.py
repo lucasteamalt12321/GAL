@@ -19,6 +19,7 @@ from scripts.appwrite_migrate_data import (
     _normalize_value,
     migrate_data,
     migrate_users,
+    seed_id_counters,
 )
 
 
@@ -310,6 +311,37 @@ def test_migrate_data_copies_all_tables_filters_unknown_columns_and_normalizes()
     assert application["status"] == "expert_review"
     assert application["completion_id"] == 8
     assert "requested_place" not in application
+
+
+def test_seed_id_counters_starts_after_max_existing_id() -> None:
+    supabase, databases, storage = _fixture()
+    migrate_data(
+        supabase=supabase,
+        databases=databases,
+        storage=storage,
+        db_id="gal",
+        bucket_id="proofs",
+    )
+
+    counters = databases.documents["id_counters"]
+    assert counters["achievements"]["next_value"] == 72
+    assert counters["proofs"]["next_value"] == 7
+    assert counters["top5_applications"]["next_value"] == 13
+
+
+def test_seed_id_counters_never_lowers_existing_value() -> None:
+    _supabase, databases, _storage = _fixture()
+    databases.documents["achievements"] = {
+        "71": {"$id": "71", "id": 71},
+    }
+    databases.documents["id_counters"] = {
+        "achievements": {"$id": "achievements", "next_value": 500},
+    }
+
+    seeded = seed_id_counters(databases, "gal", {"achievements"})
+
+    assert seeded == {"achievements": 500}
+    assert databases.documents["id_counters"]["achievements"]["next_value"] == 500
 
 
 def test_oauth_primary_keys_and_epoch_columns() -> None:

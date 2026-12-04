@@ -190,8 +190,37 @@ def test_is_null_accepts_string_null(fake_db):
 def test_insert_generates_business_id(fake_db):
     client = compat.AppwriteCompatClient()
     result = client.table("achievements").insert({"title": "Gamma"}).execute()
-    assert result.data["id"] == 5
+    assert result.data[0]["id"] == 5
     assert fake_db.data["id_counters"]["achievements"]["next_value"] == 6
+
+
+def test_stale_counter_skips_existing_ids(fake_db):
+    # Счётчик отстал от реальных id: insert должен перепрыгнуть занятые id.
+    fake_db.data["id_counters"]["achievements"]["next_value"] = 1
+    original_create = fake_db.create_document
+
+    def create_document(db, coll, doc_id, data):
+        if coll == "achievements" and doc_id in fake_db.data.get("achievements", {}):
+            raise AppwriteException(
+                f"Row with the requested ID '{doc_id}' already exists.",
+                code=409,
+            )
+        return original_create(db, coll, doc_id, data)
+
+    fake_db.create_document = create_document
+    client = compat.AppwriteCompatClient()
+    result = client.table("achievements").insert({"title": "Gamma"}).execute()
+    assert result.data[0]["id"] == 3
+    assert fake_db.data["achievements"]["3"]["title"] == "Gamma"
+    assert fake_db.data["id_counters"]["achievements"]["next_value"] == 4
+
+
+def test_missing_counter_starts_after_max_existing_id(fake_db):
+    fake_db.data["id_counters"].pop("achievements")
+    client = compat.AppwriteCompatClient()
+    result = client.table("achievements").insert({"title": "Gamma"}).execute()
+    assert result.data[0]["id"] == 3
+    assert fake_db.data["id_counters"]["achievements"]["next_value"] == 4
 
 
 def test_upsert_by_on_conflict_updates_existing(fake_db):
@@ -201,7 +230,7 @@ def test_upsert_by_on_conflict_updates_existing(fake_db):
         .upsert({"title": "Alpha updated", "id": 1}, on_conflict="id")
         .execute()
     )
-    assert result.data["title"] == "Alpha updated"
+    assert result.data[0]["title"] == "Alpha updated"
     assert len(fake_db.data["achievements"]) == 2
 
 
@@ -230,6 +259,33 @@ def test_view_enrichment(fake_db):
     assert rows[2]["sort_strength"] == 0.7
 
 
+def test_view_orders_and_paginates_client_side(fake_db):
+    client = compat.AppwriteCompatClient()
+    result = (
+        client.table("public_achievements")
+        .select("id", count="exact")
+        .eq("in_leaderboard", True)
+        .order("sort_strength", desc=True, nullsfirst=False)
+        .order("average_position", nullsfirst=False)
+        .order("rank", nullsfirst=False)
+        .order("id")
+        .range(0, 0)
+        .execute()
+    )
+    # count считается до пагинации, а сортировка не уходит в Appwrite:
+    # вычисляемого sort_strength в схеме нет.
+    assert result.count == 1
+    assert [row["id"] for row in result.data] == [2]
+    sent = [json.loads(q) for call in fake_db.calls for q in (call[2] or [])]
+    assert not any(q["method"] in {"orderAsc", "orderDesc"} for q in sent)
+
+
+def test_not_is_property_filters_nulls(fake_db):
+    client = compat.AppwriteCompatClient()
+    result = client.table("achievements").select("id").not_.is_("rank", None).execute()
+    assert [row["id"] for row in result.data] == [2]
+
+
 def test_signed_url_is_internal_and_signed(fake_db):
     client = compat.AppwriteCompatClient()
     url = client.storage.from_("proofs").create_signed_url("user/1/file.png", 60)[
@@ -256,3 +312,135 @@ def test_rpc_delegates_to_python_dispatch(fake_db, monkeypatch):
     assert result.data == [{"ok": True}]
     assert calls[0][0] == "recompute_ranks"
     assert calls[0][2] is client
+
+
+def test_insert_uses_primary_field_without_numeric_id(fake_db):
+    client = compat.AppwriteCompatClient()
+    result = (
+        client.table("achievement_temporary_ratings")
+        .insert(
+            {
+                "achievement_id": 7,
+                "application_id": 3,
+                "strength": 1.0,
+                "rating": 1200.0,
+            }
+        )
+        .execute()
+    )
+    assert result.data[0]["achievement_id"] == 7
+    stored = fake_db.data["achievement_temporary_ratings"]["7"]
+    assert "id" not in stored
+    assert stored["application_id"] == 3
+
+
+def test_apply_temporary_ratings_clears_ineligible_and_preserves_fresh(fake_db):
+    from app.services.rpc import top5 as top5_rpc
+
+    fake_db.data["achievements"]["1"].update(
+        {"status": "published", "evaluation_count": 0, "rank": None}
+    )
+    fake_db.data["achievements"].update(
+        {
+            "2": {
+                "$id": "2",
+                "id": 2,
+                "title": "Beta",
+                "status": "published",
+                "evaluation_count": 3,
+                "rank": None,
+                "ranking_status": "ranked",
+            },
+        }
+    )
+    fake_db.data["top5_applications"] = {
+        "1": {
+            "$id": "1",
+            "id": 1,
+            "achievement_id": 1,
+            "status": "approved",
+        },
+        "2": {
+            "$id": "2",
+            "id": 2,
+            "achievement_id": 2,
+            "status": "approved",
+        },
+    }
+    fake_db.data["achievement_temporary_ratings"] = {
+        "1": {
+            "$id": "1",
+            "achievement_id": 1,
+            "application_id": 1,
+            "strength": 1.0,
+            "rating": 1200.0,
+        },
+        "2": {
+            "$id": "2",
+            "achievement_id": 2,
+            "application_id": 2,
+            "strength": 2.0,
+            "rating": 1300.0,
+        },
+    }
+    client = compat.AppwriteCompatClient()
+
+    # Пустой payload: eligible-строка без обновления сохраняется, а строка
+    # потерявшего право достижения (3 оценки) удаляется.
+    top5_rpc.apply_temporary_ratings(client, {"p_ratings": []})
+    remaining = fake_db.data["achievement_temporary_ratings"]
+    assert set(remaining) == {"1"}
+
+    top5_rpc.apply_temporary_ratings(
+        client,
+        {
+            "p_ratings": [
+                {
+                    "achievement_id": 1,
+                    "application_id": 1,
+                    "strength": 1.5,
+                    "rating": 1250.0,
+                    "evaluator_count": 1,
+                    "ordinary_evaluation_count": 0,
+                }
+            ]
+        },
+    )
+    assert remaining["1"]["strength"] == 1.5
+    assert remaining["1"]["rating"] == 1250.0
+
+
+def test_convert_claims_after_third_logs_status_change(fake_db):
+    from app.services.rpc import top5 as top5_rpc
+
+    fake_db.data["top5_applications"] = {
+        "5": {
+            "$id": "5",
+            "id": 5,
+            "achievement_id": 1,
+            "status": "approved",
+            "decision_reason": "",
+        },
+        "6": {
+            "$id": "6",
+            "id": 6,
+            "achievement_id": 1,
+            "status": "rejected",
+            "decision_reason": "no",
+        },
+    }
+    client = compat.AppwriteCompatClient()
+
+    converted = top5_rpc.convert_claims_after_third(client, 1, "user-1")
+
+    assert converted == 1
+    application = fake_db.data["top5_applications"]["5"]
+    assert application["status"] == "converted"
+    assert application["converted_at"]
+    assert application["decision_reason"] == top5_rpc.CONVERT_REASON
+    assert fake_db.data["top5_applications"]["6"]["status"] == "rejected"
+    events = client.table("top5_events").select("*").execute().data
+    assert len(events) == 1
+    assert events[0]["event_type"] == "status_changed"
+    assert events[0]["payload"]["to"] == "converted"
+    assert events[0]["actor_id"] == "user-1"

@@ -25,6 +25,13 @@
 
 Принцип: FastAPI = бизнес-логика; Supabase = инфраструктура (данные, аккаунты, файлы).
 
+## Backend-режимы (Supabase / Appwrite)
+
+- По умолчанию `DATABASE_BACKEND=supabase` и `AUTH_BACKEND=supabase`; схема выше описывает этот режим.
+- Режим `appwrite` включается только флагами и **пока не активирован на проде**. `AppwriteCompatClient` (`app/database/appwrite_compat.py`) повторяет поверхность `supabase`, `TablesDBDatabasesAdapter` переводит legacy-вызовы `collections.*`/`documents.*` в `tablesdb`, Auth/Storage идут через `app/services/auth_appwrite.py` и `app/services/storage_appwrite.py`, приватные proof-файлы отдаются через `/storage/proofs/...`.
+- SQL-RPC и триггерная логика продублированы в Python (`app/services/rpc/`, 16 обработчиков) и должны сохранять паритет с миграциями 022/027/029/030/031/036. RLS заменена серверными проверками; вычисляемые поля и журналы (`top5_events`, `submission_fingerprints`, `achievement_temporary_ratings`) пишутся в RPC, а не триггерами.
+- Переключение backend-флагов, деплой Vercel/`gal-mirror` и прод-проверки выполняются только после явного разрешения владельца.
+
 ## Структура проекта
 
 ```text

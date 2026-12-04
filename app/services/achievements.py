@@ -4,6 +4,7 @@ import httpx
 from fastapi import Request
 from postgrest.exceptions import APIError
 
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services.submissions import (
     DUPLICATE_SUBMISSION_MESSAGE,
@@ -14,7 +15,7 @@ from app.services.submissions import (
 logger = logging.getLogger(__name__)
 
 ACHIEVEMENT_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     httpx.HTTPError,
     auth_service.SupabaseNotConfiguredError,
     DuplicateSubmissionError,

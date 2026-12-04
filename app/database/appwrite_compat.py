@@ -18,7 +18,7 @@ import json
 import logging
 import re
 import uuid
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
@@ -58,6 +58,15 @@ __all__ = [
 VIEW_NAME = "public_achievements"
 COUNTER_COLLECTION = "id_counters"
 
+# Коллекции, где Appwrite document-id берётся не из числового ``id``.
+_DOC_ID_FIELDS = {
+    "achievement_temporary_ratings": "achievement_id",
+    "oauth_codes": "code_hash",
+    "oauth_tokens": "token_hash",
+}
+# Размер чанка при локальной обработке вьюхи/неподдержанных фильтров.
+_CLIENT_SIDE_BATCH = 500
+
 _RELATION_RE = re.compile(
     r"(?:(?P<alias>[A-Za-z_]\w*)\s*:\s*)?"
     r"(?P<table>[A-Za-z_]\w*)"
@@ -65,6 +74,35 @@ _RELATION_RE = re.compile(
     r"\s*\((?P<cols>[^)]*)\)"
 )
 _NULL_LIKE = frozenset({"null", "none", ""})
+
+
+def _is_conflict(exc: Exception) -> bool:
+    """Похоже ли исключение Appwrite на конфликт уже существующего id."""
+    code = getattr(exc, "code", None)
+    if code == 409:
+        return True
+    return "already exists" in str(exc).lower()
+
+
+def _like_regex(pattern: str) -> re.Pattern[str]:
+    """Скомпилировать SQL LIKE-шаблон (с ESCAPE '\\') в регулярное выражение."""
+    out: list[str] = []
+    index = 0
+    while index < len(pattern):
+        char = pattern[index]
+        if char == "\\" and index + 1 < len(pattern):
+            out.append(re.escape(pattern[index + 1]))
+            index += 2
+            continue
+        if char == "%":
+            out.append(".*")
+        elif char == "_":
+            out.append(".")
+        else:
+            out.append(re.escape(char))
+        index += 1
+    return re.compile("^" + "".join(out) + "$", re.DOTALL | re.IGNORECASE)
+
 
 # (коллекция, поле ребёнка, поле родителя, список)
 _RELATIONS: dict[str, tuple[str, str, str, bool]] = {
@@ -175,7 +213,9 @@ class _TableQuery:
         self._filters.append(_Filter("contains", field, value))
         return self
 
+    @property
     def not_(self) -> _NotProxy:
+        # В supabase-py ``not_`` — свойство (``query.not_.is_(...)``).
         return _NotProxy(self)
 
     def order(
@@ -528,11 +568,12 @@ class AppwriteCompatClient:
         databases = get_databases()
         db = database_id()
         coll = self._collection(query.table)
-        rows, many = self._rows(query._payload)
+        rows, _ = self._rows(query._payload)
         created = [
             self._insert_one(databases, db, coll, row, query.table) for row in rows
         ]
-        return ExecResult(created if many else (created[0] if created else None))
+        # supabase-py всегда возвращает список строк, даже для одного объекта.
+        return ExecResult(created)
 
     def _execute_update(self, query: _TableQuery) -> ExecResult:
         databases = get_databases()
@@ -562,7 +603,7 @@ class AppwriteCompatClient:
         databases = get_databases()
         db = database_id()
         coll = self._collection(query.table)
-        rows, many = self._rows(query._payload)
+        rows, _ = self._rows(query._payload)
         conflict_fields = [
             f.strip() for f in (query._on_conflict or "").split(",") if f.strip()
         ]
@@ -593,7 +634,8 @@ class AppwriteCompatClient:
                 out.append(self._doc_to_row(updated, query.table))
             else:
                 out.append(self._insert_one(databases, db, coll, row, query.table))
-        return ExecResult(out if many else (out[0] if out else None))
+        # Как и insert, Supabase upsert возвращает список строк.
+        return ExecResult(out)
 
     def _execute_select(self, query: _TableQuery) -> ExecResult:
         databases = get_databases()
@@ -605,7 +647,8 @@ class AppwriteCompatClient:
             docs = self._fetch_documents(
                 databases, db, coll, query, server_filters=False
             )
-            rows = [self._enrich_view_row(row, databases, db) for row in docs]
+            cache = self._view_cache(databases, db)
+            rows = [self._enrich_view_row(row, cache) for row in docs]
             rows = self._filter_client_side(rows, query._filters)
             rows = self._sort_client_side(rows, query._orders)
             count = len(rows) if query._count else None
@@ -643,23 +686,21 @@ class AppwriteCompatClient:
         server_filters: bool = True,
     ) -> list[dict[str, Any]]:
         server = self._server_queries(query._filters) if server_filters else []
-        client_only = (
-            self._has_client_filters(query._filters) if server_filters else False
-        )
-        order_queries = (
-            [self._order_query(*order) for order in query._orders]
-            if not client_only
-            else []
-        )
+        # Вьюха ``public_achievements`` материализуется в Python, поэтому её
+        # фильтры, сортировка и пагинация не могут уйти на сервер: Appwrite не
+        # знает вычисляемых колонок вроде ``sort_strength``. Для таких запросов
+        # забираем все строки чанками и обрабатываем локально.
+        client_only = not server_filters or self._has_client_filters(query._filters)
 
+        if client_only:
+            return self._fetch_all_documents(databases, db, coll, server)
+
+        order_queries = [self._order_query(*order) for order in query._orders]
         queries = list(server) + order_queries
-        if not client_only:
-            if query._offset is not None:
-                queries.append(Query.offset(query._offset))
-            if query._limit is not None:
-                queries.append(Query.limit(query._limit))
-        else:
-            queries.append(Query.limit(10_000))
+        if query._offset is not None:
+            queries.append(Query.offset(query._offset))
+        if query._limit is not None:
+            queries.append(Query.limit(query._limit))
 
         result = databases.list_documents(db, coll, queries=queries)
         raw = (
@@ -668,6 +709,35 @@ class AppwriteCompatClient:
             else getattr(result, "documents", [])
         )
         return [dict(doc) if not isinstance(doc, dict) else doc for doc in raw]
+
+    def _fetch_all_documents(
+        self,
+        databases: Any,
+        db: str,
+        coll: str,
+        server_queries: list[Any],
+    ) -> list[dict[str, Any]]:
+        """Забрать все подходящие строки чанками для локальной обработки."""
+        out: list[dict[str, Any]] = []
+        offset = 0
+        while offset < 20_000:
+            queries = [
+                *server_queries,
+                Query.limit(_CLIENT_SIDE_BATCH),
+                Query.offset(offset),
+            ]
+            result = databases.list_documents(db, coll, queries=queries)
+            raw = (
+                result.get("documents", [])
+                if isinstance(result, dict)
+                else getattr(result, "documents", [])
+            )
+            page = [dict(doc) if not isinstance(doc, dict) else doc for doc in raw]
+            out.extend(page)
+            if len(page) < _CLIENT_SIDE_BATCH:
+                break
+            offset += _CLIENT_SIDE_BATCH
+        return out
 
     def _count_documents(
         self, databases: Any, db: str, coll: str, query: _TableQuery
@@ -688,11 +758,56 @@ class AppwriteCompatClient:
         table: str,
     ) -> dict[str, Any]:
         data = self._sanitize(row)
-        if "id" not in data or data["id"] in (None, ""):
-            data["id"] = self._next_id(databases, db, coll, table)
-        doc_id = str(data["id"])[:36]
-        created = databases.create_document(db, coll, doc_id, data=data)
-        return self._doc_to_row(created, table)
+        # Коллекции без числового ``id`` используют документ-id из другого
+        # поля. Добавлять им ``id`` нельзя: Appwrite отвергнет неизвестный
+        # атрибут.
+        doc_id_field = _DOC_ID_FIELDS.get(table)
+        if doc_id_field is not None:
+            data.pop("id", None)
+            value = data.get(doc_id_field)
+            if value in (None, ""):
+                raise ValueError(f"{table}.{doc_id_field} is required for insert")
+            created = databases.create_document(db, coll, str(value)[:36], data=data)
+            return self._doc_to_row(created, table)
+
+        explicit_id = "id" in data and data["id"] not in (None, "")
+        # Счётчик ``id_counters`` может отставать от реальных id после ручных
+        # удалений или частично провалившихся прогонов. Тогда выделенный id
+        # уже существует: подтягиваем счётчик за max(id) и пробуем снова.
+        attempts = 1 if explicit_id else 5
+        for attempt in range(attempts):
+            if not explicit_id:
+                data["id"] = self._next_id(databases, db, coll, table)
+            doc_id = str(data["id"])[:36]
+            try:
+                created = databases.create_document(db, coll, doc_id, data=data)
+                return self._doc_to_row(created, table)
+            except AppwriteException as exc:
+                if explicit_id or not _is_conflict(exc) or attempt == attempts - 1:
+                    raise
+                self._sync_counter_past_existing(databases, db, coll)
+        raise RuntimeError(f"Не удалось выделить свободный id для коллекции {coll}")
+
+    def _sync_counter_past_existing(self, databases: Any, db: str, coll: str) -> None:
+        """Сдвинуть счётчик коллекции за пределы существующих числовых id."""
+        next_value = self._max_numeric_id(databases, db, coll) + 1
+        try:
+            databases.update_document(
+                db,
+                COUNTER_COLLECTION,
+                coll,
+                data={"next_value": next_value},
+            )
+        except AppwriteException:
+            try:
+                databases.create_document(
+                    db,
+                    COUNTER_COLLECTION,
+                    coll,
+                    data={"next_value": next_value},
+                )
+            except AppwriteException as exc:
+                logger.debug("Не удалось синхронизировать счётчик %s: %s", coll, exc)
 
     def _next_id(self, databases: Any, db: str, coll: str, table: str) -> int | str:
         if table == "profiles":
@@ -709,18 +824,50 @@ class AppwriteCompatClient:
                 )
                 return value
             except AppwriteException:
+                # Счётчик не заведён миграцией. Нельзя начинать с 1: после
+                # переноса данных документы с такими id уже существуют.
+                next_value = self._max_numeric_id(databases, db, coll) + 1
                 try:
                     databases.create_document(
                         db,
                         COUNTER_COLLECTION,
                         coll,
-                        data={"next_value": 2},
+                        data={"next_value": next_value + 1},
                     )
-                    return 1
+                    return next_value
                 except AppwriteException as exc:
                     logger.debug("Не удалось создать счётчик %s: %s", coll, exc)
                     continue
         raise RuntimeError(f"Не удалось выделить id для коллекции {coll}")
+
+    @staticmethod
+    def _max_numeric_id(databases: Any, db: str, coll: str) -> int:
+        largest = 0
+        offset = 0
+        while offset < 100_000:
+            result = databases.list_documents(
+                db,
+                coll,
+                queries=[
+                    Query.select(["id"]),
+                    Query.limit(_CLIENT_SIDE_BATCH),
+                    Query.offset(offset),
+                ],
+            )
+            raw = (
+                result.get("documents", [])
+                if isinstance(result, dict)
+                else getattr(result, "documents", [])
+            )
+            for doc in raw:
+                try:
+                    largest = max(largest, int(doc.get("id")))
+                except (TypeError, ValueError):
+                    continue
+            if len(raw) < _CLIENT_SIDE_BATCH:
+                break
+            offset += _CLIENT_SIDE_BATCH
+        return largest
 
     @staticmethod
     def _sanitize(row: dict[str, Any]) -> dict[str, Any]:
@@ -799,46 +946,52 @@ class AppwriteCompatClient:
     def _filter_client_side(
         self, rows: list[dict[str, Any]], filters: list[_Filter]
     ) -> list[dict[str, Any]]:
-        predicates: list[Callable[[dict[str, Any]], bool]] = []
-        for item in filters:
-            if item.kind not in {"ilike", "contains", "not_is"}:
-                continue
-            if item.kind == "ilike":
-                pattern = str(item.value).strip("%").lower()
+        """Применить фильтры локально.
 
-                def pred(
-                    row: dict[str, Any], field: str = item.field, pattern: str = pattern
-                ) -> bool:
-                    return pattern in str(row.get(field) or "").lower()
-
-            elif item.kind == "contains":
-
-                def pred(
-                    row: dict[str, Any],
-                    field: str = item.field,
-                    value: Any = item.value,
-                ) -> bool:
-                    actual = row.get(field)
-                    if isinstance(actual, list):
-                        return value in actual
-                    return str(value) in str(actual or "")
-
-            else:
-
-                def pred(
-                    row: dict[str, Any],
-                    field: str = item.field,
-                    value: Any = item.value,
-                ) -> bool:
-                    actual = row.get(field)
-                    if self._is_null(value):
-                        return actual is not None
-                    return actual != value
-
-            predicates.append(pred)
-        if not predicates:
+        Используется для материализованной вьюхи и для фильтров, которые
+        Appwrite не умеет (``ilike``/``contains``). Для вьюхи сюда попадают
+        все фильтры, включая ``eq``/``in``/``is``, поэтому набор должен быть
+        полным — иначе фильтр по вычисляемым колонкам молча игнорируется.
+        """
+        if not filters:
             return rows
-        return [row for row in rows if all(pred(row) for pred in predicates)]
+
+        def matches(row: dict[str, Any], item: _Filter) -> bool:
+            actual = row.get(item.field)
+            value = item.value
+            if item.kind == "eq":
+                return actual == value
+            if item.kind == "neq":
+                return actual is not None and actual != value
+            if item.kind == "in":
+                return actual in list(value)
+            if item.kind == "ilike":
+                return bool(_like_regex(str(value)).match(str(actual or "")))
+            if item.kind == "contains":
+                if isinstance(actual, list):
+                    return value in actual
+                return str(value) in str(actual or "")
+            if item.kind in {"is", "not_is"}:
+                if self._is_null(value):
+                    # ``eq null`` → IS NULL, ``not_.is_(null)`` → IS NOT NULL.
+                    return actual is None if item.kind == "is" else actual is not None
+                return actual == value if item.kind == "is" else actual != value
+            if actual is None:
+                return False
+            try:
+                if item.kind == "gte":
+                    return actual >= value
+                if item.kind == "gt":
+                    return actual > value
+                if item.kind == "lte":
+                    return actual <= value
+                if item.kind == "lt":
+                    return actual < value
+            except TypeError:
+                return False
+            return True
+
+        return [row for row in rows if all(matches(row, item) for item in filters)]
 
     @staticmethod
     def _sort_client_side(
@@ -848,14 +1001,14 @@ class AppwriteCompatClient:
         if not orders:
             return rows
         out = list(rows)
-        for field, desc, _nullsfirst in reversed(orders):
-            out.sort(
-                key=lambda row, field=field: (
-                    row.get(field) is None,
-                    row.get(field) if row.get(field) is not None else "",
-                ),
-                reverse=desc,
-            )
+        for field, desc, nullsfirst in reversed(orders):
+            # None должен попадать в конец (ASC) или в начало (DESC) как в
+            # PostgreSQL, но без сравнения None с числом/строкой.
+            nulls_last = (not desc) if nullsfirst is None else not nullsfirst
+            non_null = [row for row in out if row.get(field) is not None]
+            nulls = [row for row in out if row.get(field) is None]
+            non_null.sort(key=lambda row, field=field: row.get(field), reverse=desc)
+            out = non_null + nulls if nulls_last else nulls + non_null
         return out
 
     @staticmethod
@@ -924,34 +1077,49 @@ class AppwriteCompatClient:
         return row.get(parent_field)
 
     # ------------------------------------------------------------------- view
+    def _view_cache(self, databases: Any, db: str) -> dict[str, dict]:
+        """Одним пакетом загрузить данные для материализации вьюхи.
+
+        ``public_achievements`` вычисляется в Python, поэтому наивная
+        материализация по строке даёт 4 HTTP-запроса на достижение (N+1) и
+        упирается в лимиты/обрывы соединения. Здесь всё нужное читается
+        чанками один раз на запрос.
+        """
+
+        def all_rows(coll: str) -> list[dict[str, Any]]:
+            return [
+                dict(doc) for doc in self._fetch_all_documents(databases, db, coll, [])
+            ]
+
+        ratings: dict[str, dict] = {}
+        for rating in all_rows("achievement_temporary_ratings"):
+            key = str(rating.get("achievement_id"))
+            if key not in ratings:
+                ratings[key] = rating
+        applications = {
+            str(app.get("id")): app
+            for app in all_rows("top5_applications")
+            if app.get("status") == "approved"
+        }
+        return {
+            "ratings": ratings,
+            "applications": applications,
+            "categories": {str(doc.get("id")): doc for doc in all_rows("categories")},
+            "profiles": {str(doc.get("id")): doc for doc in all_rows("profiles")},
+        }
+
     def _enrich_view_row(
-        self, row: dict[str, Any], databases: Any, db: str
+        self, row: dict[str, Any], cache: dict[str, dict]
     ) -> dict[str, Any]:
         """Материализация ``public_achievements`` (миграция 027)."""
         achievement_id = row.get("id")
         temp: dict[str, Any] | None = None
-        if achievement_id is not None:
-            ratings = databases.list_documents(
-                db,
-                "achievement_temporary_ratings",
-                queries=[
-                    Query.equal("achievement_id", [achievement_id]),
-                    Query.limit(1),
-                ],
-            ).get("documents", [])
-            if ratings:
-                rating = dict(ratings[0])
-                apps = databases.list_documents(
-                    db,
-                    "top5_applications",
-                    queries=[
-                        Query.equal("id", [rating.get("application_id")]),
-                        Query.equal("status", ["approved"]),
-                        Query.limit(1),
-                    ],
-                ).get("documents", [])
-                if apps:
-                    temp = rating
+        rating = cache["ratings"].get(str(achievement_id))
+        if (
+            rating is not None
+            and str(rating.get("application_id")) in cache["applications"]
+        ):
+            temp = rating
         evaluation_count = int(row.get("evaluation_count") or 0)
         is_temporary = bool(temp is not None and evaluation_count < 3)
         temp_strength = temp.get("strength") if is_temporary else None
@@ -996,13 +1164,9 @@ class AppwriteCompatClient:
             if row.get(fk) is None:
                 enriched[embed] = None
                 continue
-            found = databases.list_documents(
-                db,
-                coll,
-                queries=[Query.equal("id", [row[fk]]), Query.limit(1)],
-            ).get("documents", [])
-            if found:
-                related = self._doc_to_row(dict(found[0]), coll)
+            document = cache[coll].get(str(row[fk]))
+            if document:
+                related = self._doc_to_row(dict(document), coll)
                 enriched[embed] = (
                     {k: related[k] for k in ("id", "name", "slug") if k in related}
                     if embed == "category"

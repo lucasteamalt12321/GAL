@@ -96,6 +96,10 @@ class Settings(BaseSettings):
 
     @property
     def service_role_configured(self) -> bool:
+        # У Appwrite нет service-role ключа: приложение ходит серверным
+        # API-ключом проекта, который и даёт привилегированный доступ.
+        if self.appwrite_backend_enabled or self.appwrite_auth_enabled:
+            return bool(self.appwrite_configured)
         return bool(self.supabase_url and self.supabase_service_role_key)
 
     @property

@@ -51,6 +51,9 @@ class FakeTablesDB:
     def create_string_column(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return self._record("create_string_column", *args, **kwargs)
 
+    def update_string_column(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return self._record("update_string_column", *args, **kwargs)
+
     def get_index(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return self._record("get_index", *args, **kwargs)
 
@@ -105,6 +108,25 @@ def test_attribute_maps_to_column() -> None:
     assert name == "create_string_column"
     assert args == ("gal", "profiles", "id")
     assert kwargs == {"size": 36, "required": True}
+
+
+def test_attribute_update_maps_to_column_update() -> None:
+    tables = FakeTablesDB()
+    db = TablesDBDatabasesAdapter(tables)
+
+    db.update_string_attribute(
+        database_id="gal",
+        collection_id="top5_applications",
+        key="evidence_url",
+        required=False,
+        default=None,
+        size=2000,
+    )
+
+    name, args, kwargs = tables.calls[-1]
+    assert name == "update_string_column"
+    assert args == ("gal", "top5_applications", "evidence_url")
+    assert kwargs == {"required": False, "default": None, "size": 2000}
 
 
 def test_index_attributes_map_to_columns() -> None:

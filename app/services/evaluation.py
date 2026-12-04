@@ -1,13 +1,13 @@
 import httpx
 from fastapi import Request
-from postgrest.exceptions import APIError
 
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services import completions as completions_service
 from app.services.ranking import recompute
 
 EVALUATION_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     httpx.HTTPError,
     auth_service.SupabaseNotConfiguredError,
 )

@@ -8,7 +8,7 @@ from app.config import get_settings
 from app.dependencies import get_current_user
 from app.forms import body_field
 from app.services import auth as auth_service
-from app.services import lthub_accounts
+from app.services import auth_appwrite, lthub_accounts
 from app.templating import templates
 
 logger = logging.getLogger(__name__)
@@ -229,6 +229,7 @@ async def register(request: Request) -> HTMLResponse:
             error="Этот email зарезервирован для служебных аккаунтов.",
             **form,
         )
+    created_user_id = ""
     try:
         if not auth_service.username_available(username):
             return _page(
@@ -247,7 +248,19 @@ async def register(request: Request) -> HTMLResponse:
                 },
             }
         )
+        created_user_id = str(getattr(getattr(res, "user", None), "id", "") or "")
+        if created_user_id:
+            auth_service.ensure_user_profile(
+                created_user_id, username=username, display_name=display_name
+            )
     except auth_service.AUTH_ERRORS as exc:
+        # Профиль не создался — не оставляем «висящего» auth-пользователя,
+        # иначе повторная регистрация упрётся в занятый email.
+        if created_user_id and get_settings().appwrite_auth_enabled:
+            try:
+                auth_appwrite.delete_user_by_id(created_user_id)
+            except Exception:  # noqa: BLE001 - компенсация best-effort
+                logger.warning("Failed to roll back user %s", created_user_id)
         return _page(request, "auth/register.html", error=_error_message(exc), **form)
     session = res.session
     if session is not None:
@@ -297,18 +310,70 @@ async def recover(request: Request) -> HTMLResponse:
 
 @router.get("/update-password", response_class=HTMLResponse, include_in_schema=False)
 def update_password_page(request: Request) -> HTMLResponse:
-    """Страница завершения сброса пароля.
-
-    GoTrue присылает токены восстановления во фрагменте URL (#access_token=...),
-    который не попадает на сервер. Поэтому новый пароль отправляется из браузера
-    напрямую в Supabase Auth, а сервер только отдаёт публичные URL/anon key.
-    """
+    """Страница завершения сброса пароля."""
     settings = get_settings()
+    if settings.appwrite_auth_enabled:
+        user_id = (request.query_params.get("userId") or "").strip()
+        secret = (request.query_params.get("secret") or "").strip()
+        return _page(
+            request,
+            "auth/update_password_appwrite.html",
+            user_id=user_id,
+            secret=secret,
+        )
     return _page(
         request,
         "auth/update_password.html",
         supabase_url=settings.supabase_url,
         supabase_anon_key=settings.supabase_anon_key,
+    )
+
+
+@router.post("/update-password", response_class=HTMLResponse, include_in_schema=False)
+async def update_password_submit(request: Request) -> HTMLResponse:
+    settings = get_settings()
+    if not settings.appwrite_auth_enabled:
+        # Для Supabase сброс по-прежнему делается на клиенте через SDK/REST.
+        return RedirectResponse("/auth/update-password", status_code=303)
+    user_id = (await body_field(request, "userId")).strip()
+    secret = (await body_field(request, "secret")).strip()
+    password = await body_field(request, "password")
+    password_confirm = await body_field(request, "password_confirm")
+    if password != password_confirm:
+        return _page(
+            request,
+            "auth/update_password_appwrite.html",
+            user_id=user_id,
+            secret=secret,
+            error="Пароли не совпадают.",
+        )
+    if len(password) < 8:
+        return _page(
+            request,
+            "auth/update_password_appwrite.html",
+            user_id=user_id,
+            secret=secret,
+            error="Пароль должен быть не короче 8 символов.",
+        )
+    try:
+        from app.services.auth_appwrite import AppwriteAuthError, update_recovery
+
+        update_recovery(user_id, secret, password)
+    except AppwriteAuthError:
+        logger.debug("Appwrite update recovery failed", exc_info=True)
+        return _page(
+            request,
+            "auth/update_password_appwrite.html",
+            user_id=user_id,
+            secret=secret,
+            error="Ссылка недействительна или устарела. Запросите новую.",
+        )
+    return _page(
+        request,
+        "auth/login.html",
+        info="Пароль изменён. Войдите с новым паролем.",
+        email="",
+        next="/",
     )
 
 

@@ -314,6 +314,10 @@ class _ExistingEvaluationQuery:
         self.payload = payload
         return self
 
+    def insert(self, _payload):
+        # Журнал top5_events в этом фейке не проверяется.
+        return self
+
     def execute(self):
         if self.payload is not None:
             return SimpleNamespace(data=[self.payload])
@@ -384,10 +388,13 @@ class _SubmitClient:
     def __init__(self, completion_row: dict | None, active: list[dict]) -> None:
         self.applications_query = _ApplicationsQuery(active)
         self.completion_query = _CompletionQuery(completion_row)
+        self.events_query = _ApplicationsQuery([])
 
     def table(self, name: str):
         if name == "achievement_completions":
             return self.completion_query
+        if name == "top5_events":
+            return self.events_query
         return self.applications_query
 
 

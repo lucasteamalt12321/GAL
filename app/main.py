@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 
 import httpx
+from appwrite.exception import AppwriteException
 from fastapi import Depends, FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -36,6 +37,7 @@ from app.routers import (
 )
 from app.services import auth as auth_service
 from app.services.ranking import leaderboards as rankings_service
+from app.services.rpc.runtime import RpcError
 from app.templating import templates
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -99,7 +101,7 @@ def _upstream_unavailable(request: Request, exc: Exception) -> HTMLResponse:
     пишем причину в лог, чтобы сбой был виден, но пользователь не получал
     «Internal Server Error».
     """
-    logger.warning("Supabase upstream failure: %s", exc)
+    logger.warning("Database upstream failure: %s", exc)
     return templates.TemplateResponse(
         request=request,
         name="errors/upstream.html",
@@ -165,6 +167,20 @@ async def _handle_upstream_transport_error(
 async def _handle_upstream_postgrest_error(
     request: Request, exc: APIError
 ) -> HTMLResponse:
+    return _upstream_unavailable(request, exc)
+
+
+@app.exception_handler(AppwriteException)
+async def _handle_upstream_appwrite_error(
+    request: Request, exc: AppwriteException
+) -> HTMLResponse:
+    return _upstream_unavailable(request, exc)
+
+
+@app.exception_handler(RpcError)
+async def _handle_uncaught_rpc_error(request: Request, exc: RpcError) -> HTMLResponse:
+    # Доменные RPC-ошибки должны ловиться сервисами; если долетели сюда —
+    # показываем нейтральную страницу вместо 500.
     return _upstream_unavailable(request, exc)
 
 

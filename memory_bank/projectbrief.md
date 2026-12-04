@@ -166,7 +166,7 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 | D35 | Миграция БД на self-hosted Appwrite (схема, скрипты, адаптер) | completed | 1 |
 | D36 | Appwrite: схема, бакет `proofs`, права и генерация ID | completed | 1 |
 | D37 | Appwrite: перенос 285 строк и 28 файлов Storage | completed | 1 |
-| D38 | Appwrite: write-RPC и бизнес-логика на Python | in_progress | 1 |
+| D38 | Appwrite: write-RPC и бизнес-логика на Python | completed | 1 |
 | D39 | Appwrite: Auth/LTHub и временная страница сброса пароля | in_progress | 1 |
 | D40 | Полный cutover, живые проверки и откат по флагу | in_progress | 1 |
 | D41 | Критерии приёмки достижений: открытая памятка в каталоге и формах заявки (только текст) | completed | 1 |
@@ -332,10 +332,10 @@ Achievement → Proof → Moderation → Evaluation → Global Rank → Player S
 
 **Заведены** 2026-12-01 по решению владельца о полном cutover с Supabase на self-hosted Appwrite. Ранее D20/D21 описывали только зеркало поверх Supabase; D35–D40 расширяют scope до собственных БД, Auth, Storage и серверной бизнес-логики.
 
-**Состояние на 2026-12-03.** D35, D36 и D37 закрыты, D38–D40 остаются `in_progress`. Provision выполнен: база `gal`, бакет `proofs`, 17 коллекций, колонки и индексы. Данные перенесены и сверены: **285 строк** во всех 17 таблицах, **28** proof-файлов (`23896720` байт), **8** пользователей Auth с исходными UUID и `emailVerification=True`. Для коллекций `achievements.description`/`requirements` размер уменьшен до 4096 из-за лимита Appwrite на строковые колонки (фактические максимумы — 264 и 324 символа). SQL-RPC и триггерная логика перенесены в Python (`app/services/rpc/`, 16 обработчиков), RLS заменена серверными проверками, приватный Storage отдаётся через `/storage/proofs/...`.
+**Состояние на 2026-12-04.** D35, D36, D37 и D38 закрыты, D39–D40 остаются `in_progress`. Provision выполнен: база `gal`, бакет `proofs`, 17 коллекций, колонки и индексы. Данные перенесены и сверены: **285 строк** во всех 17 таблицах, **28** proof-файлов (`23896720` байт), **8** пользователей Auth с исходными UUID и `emailVerification=True`. Для коллекций `achievements.description`/`requirements` размер уменьшен до 4096 из-за лимита Appwrite на строковые колонки (фактические максимумы — 264 и 324 символа). SQL-RPC и триггерная логика перенесены в Python (`app/services/rpc/`, 16 обработчиков), RLS заменена серверными проверками, приватный Storage отдаётся через `/storage/proofs/...`.
 
-**Auth.** Appwrite 2.7 при входе по email/паролю возвращает cookie-сессию без `secret`, поэтому адаптер хранит `refresh_token` как `userId:sessionId`, выпускает короткоживущий JWT через Admin API `Users.create_jwt` и проверяет активность сессии через `Users.list_sessions`. Smoke-проверка входа/refresh/get_user/cleanup для мигрированного аккаунта пройдена.
+**Живые проверки D38 (2026-12-04).** Полный базовый write-smoke на Appwrite пройден и очищен: отправка прохождения, модерация `approved`/`approved_top5`, `submit_evaluation`, создание достижения, авто-одобрение creator-completion, отправка/отклонение жалобы. Отдельный top-5 smoke подтвердил заявку из формы прохождения, `top5_applications`/`top5_evaluations`/`top5_events`, временный рейтинг, конвертацию после третьей обычной оценки и очистку рейтинга при отмене. Рейтинговый конвейер приведён к SQL 022/027/029/030 (сдвиг личной шкалы, `ranked`-порог, recompute, журнал событий, eligibility-очистка). Provision научился сверять `required` существующих колонок (`top5_applications.evidence_url` после 031).
 
-**Остаток.** D38 — финальная проверка write-RPC на живых сценариях; D39 — живая проверка LTHub и временной страницы сброса пароля; D40 — переключение `DATABASE_BACKEND`/`AUTH_BACKEND`, деплой Vercel и `gal-mirror`, живые проверки и откат по флагу. Переключение backend и деплой выполняются только после явного разрешения владельца. D27/D28 остаются `in_progress` до живых UI-проверок отправки прохождения.
+**Остаток.** D39 — живая проверка LTHub OAuth (нужны внешние креды) и страницы сброса пароля (сам сброс уже проверен); D40 — переключение `DATABASE_BACKEND`/`AUTH_BACKEND`, деплой Vercel и `gal-mirror`, живые проверки и откат по флагу. Переключение backend и деплой выполняются только после явного разрешения владельца. D27/D28 остаются `in_progress` до живых UI-проверок отправки прохождения.
 
-**Процент по Deliverables: 95%** (in_progress: D27, D28, D38, D39, D40 — суммарный вес 5). `last_checked_commit` — см. `progress.md`.
+**Процент по Deliverables: 96%** (in_progress: D27, D28, D39, D40 — суммарный вес 4). `last_checked_commit` — см. `progress.md`.

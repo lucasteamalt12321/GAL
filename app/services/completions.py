@@ -12,6 +12,7 @@ from storage3.exceptions import StorageException
 from supabase import Client
 
 from app.config import get_settings
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services.submissions import (
     CREATOR_PROOF_REQUIRED_MESSAGE,
@@ -123,7 +124,7 @@ def _storage_error_message(exc: StorageException) -> str:
 
 
 COMPLETION_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     StorageException,
     httpx.HTTPError,
     httpx.InvalidURL,

@@ -5,11 +5,12 @@ from __future__ import annotations
 from fastapi import Request
 from postgrest.exceptions import APIError
 
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services import lthub_accounts
 
 PROFILE_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     auth_service.SupabaseNotConfiguredError,
 )
 

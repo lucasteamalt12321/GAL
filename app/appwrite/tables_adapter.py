@@ -125,6 +125,31 @@ class TablesDBDatabasesAdapter:
     def create_datetime_attribute(self, **kwargs: Any) -> dict[str, Any]:
         return self._column("datetime", **kwargs)
 
+    def _update_column(self, kind: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        database_id = kwargs.pop("database_id")
+        collection_id = kwargs.pop("collection_id")
+        key = kwargs.pop("key")
+        method = getattr(self._tables, f"update_{kind}_column")
+        return method(database_id, collection_id, key, **kwargs)
+
+    def update_string_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("string", **kwargs)
+
+    def update_integer_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("integer", **kwargs)
+
+    def update_float_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("float", **kwargs)
+
+    def update_boolean_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("boolean", **kwargs)
+
+    def update_enum_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("enum", **kwargs)
+
+    def update_datetime_attribute(self, **kwargs: Any) -> dict[str, Any]:
+        return self._update_column("datetime", **kwargs)
+
     # ---------------------------------------------------------------- indexes
     def get_index(
         self, database_id: str, collection_id: str, key: str

@@ -350,7 +350,7 @@ COLLECTIONS: list[Collection] = [
             Attr("string", "applicant_id", True, size=36),
             Attr("integer", "proposed_position", True),
             Attr("string", "justification", False, default="", size=4000),
-            Attr("string", "evidence_url", True, size=2000),
+            Attr("string", "evidence_url", False, size=2000),
             Attr("string", "evidence_note", False, default="", size=1000),
             Attr(
                 "enum",
@@ -614,16 +614,70 @@ def ensure_collection(databases, db_id: str, coll: Collection, dry_run: bool) ->
         print(f"[ok] collection {coll.id} (already exists)")
 
 
+def _update_attribute_required(databases, db_id: str, coll_id: str, attr: Attr) -> None:
+    """Приводит ``required`` существующего атрибута к декларации.
+
+    Appwrite не меняет схему при повторном provision, поэтому расхождение
+    (например, ``top5_applications.evidence_url`` после миграции 031) нужно
+    исправлять явно.
+    """
+    kwargs = {
+        "database_id": db_id,
+        "collection_id": coll_id,
+        "key": attr.key,
+        "required": attr.required,
+    }
+    if attr.kind == "string":
+        databases.update_string_attribute(
+            **kwargs, default=attr.default, size=attr.size
+        )
+    elif attr.kind == "integer":
+        databases.update_integer_attribute(
+            **kwargs, default=attr.default, min=attr.min, max=attr.max
+        )
+    elif attr.kind == "float":
+        databases.update_float_attribute(
+            **kwargs, default=attr.default, min=attr.min, max=attr.max
+        )
+    elif attr.kind == "boolean":
+        databases.update_boolean_attribute(**kwargs, default=attr.default)
+    elif attr.kind == "enum":
+        databases.update_enum_attribute(
+            **kwargs, elements=attr.enum, default=attr.default
+        )
+    elif attr.kind == "datetime":
+        databases.update_datetime_attribute(**kwargs, default=None)
+    else:
+        raise ValueError(f"Unsupported attribute kind: {attr.kind}")
+
+
 def ensure_attribute(
     databases, db_id: str, coll_id: str, attr: Attr, dry_run: bool
 ) -> None:
     try:
-        databases.get_attribute(db_id, coll_id, attr.key)
-        print(f"  [ok] attr {coll_id}.{attr.key}")
-        return
+        existing = databases.get_attribute(db_id, coll_id, attr.key)
     except AppwriteException as exc:
         if not _is_missing(exc):
             raise
+    else:
+        current_required = (
+            existing.get("required")
+            if isinstance(existing, dict)
+            else getattr(existing, "required", None)
+        )
+        if current_required is not None and current_required != attr.required:
+            if dry_run:
+                print(
+                    f"  [dry-run] attr {coll_id}.{attr.key} required "
+                    f"{current_required} -> {attr.required}"
+                )
+            else:
+                _update_attribute_required(databases, db_id, coll_id, attr)
+                print(f"  [updated] attr {coll_id}.{attr.key} required={attr.required}")
+                _wait_attr(databases, db_id, coll_id, attr.key)
+        else:
+            print(f"  [ok] attr {coll_id}.{attr.key}")
+        return
     if dry_run:
         print(f"  [dry-run] attr {coll_id}.{attr.key} ({attr.kind})")
         return

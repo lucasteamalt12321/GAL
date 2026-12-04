@@ -1,10 +1,10 @@
 import re
 import time
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
 import httpx
 from fastapi import Request, Response
-from postgrest.exceptions import APIError
 from supabase import Client, ClientOptions, create_client
 from supabase_auth.errors import (
     AuthApiError,
@@ -17,6 +17,7 @@ from supabase_auth.errors import (
 )
 
 from app.config import get_settings
+from app.database.errors import BACKEND_ERRORS
 from app.services.auth_appwrite import (
     AppwriteAuthError,
     AppwriteAuthInvalidCredentialsError,
@@ -53,13 +54,14 @@ class MalformedSessionTokenError(ValueError):
 
 
 AUTH_ERRORS = (
+    *BACKEND_ERRORS,
     AuthError,
     httpx.HTTPError,
     SupabaseNotConfiguredError,
     MalformedSessionTokenError,
     AppwriteAuthError,
 )
-PROFILE_ERRORS = (APIError, httpx.HTTPError)
+PROFILE_ERRORS = (*BACKEND_ERRORS, httpx.HTTPError)
 
 # AuthRetryableError (5xx/503 от GoTrue) — подкласс AuthError, но ретраится.
 # Остальные AuthError (невалидный токен, слабый пароль) — нет.
@@ -468,6 +470,38 @@ def _fetch_profile(client: Client, user_id: str) -> dict | None:
     if row is None:
         return None
     return row.data
+
+
+def ensure_user_profile(
+    user_id: str,
+    *,
+    username: str | None = None,
+    display_name: str | None = None,
+) -> dict | None:
+    """Создать строку профиля, если бэкенд не сделал этого триггером.
+
+    В Supabase профиль создаёт ``handle_new_user`` на ``auth.users``. У
+    Appwrite такого триггера нет, поэтому регистрация обязана создать профиль
+    сама: без него username занят «в никуда», а страницы профиля ломаются.
+    """
+    if not user_id:
+        return None
+    client = new_service_client()
+    existing = _fetch_profile(client, user_id)
+    if existing is not None:
+        return existing
+    row = {
+        "id": user_id,
+        "username": username or f"user_{user_id.replace('-', '')[:12]}",
+        "display_name": display_name or None,
+        "role": "user",
+        "created_at": datetime.now(UTC).isoformat(),
+    }
+    created = client.table("profiles").insert(row).execute()
+    data = getattr(created, "data", None)
+    if isinstance(data, list):
+        return data[0] if data else row
+    return data or row
 
 
 def _build_user(resp_user, profile: dict | None) -> CurrentUser | None:

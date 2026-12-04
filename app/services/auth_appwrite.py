@@ -63,6 +63,7 @@ __all__ = [
     "sign_out",
     "sign_up",
     "update_password",
+    "update_recovery",
     "update_user_by_id",
 ]
 
@@ -347,6 +348,13 @@ def get_user(jwt: str) -> dict[str, Any]:
     return _normalize_user(_call(_account(jwt).get))
 
 
+def delete_user_by_id(uid: str) -> None:
+    """Удалить auth-пользователя (компенсация неудачной регистрации)."""
+    if not uid:
+        return
+    _call(_users().delete, uid)
+
+
 def get_user_by_id(uid: str) -> dict[str, Any]:
     """Admin API ``Users.get`` по id пользователя Appwrite."""
     if not uid:
@@ -462,6 +470,20 @@ def update_password(jwt: str, new_password: str) -> dict[str, Any]:
     if not jwt or not new_password:
         raise AppwriteAuthValidationError("Session token and new password are required")
     return _normalize_user(_call(_account(jwt).update_password, new_password))
+
+
+def update_recovery(user_id: str, secret: str, password: str) -> dict[str, Any]:
+    """Завершает сброс пароля по ``userId``/``secret`` из письма Appwrite."""
+    if not user_id or not secret or not password:
+        raise AppwriteAuthValidationError(
+            "User ID, recovery secret and password are required"
+        )
+    account = _account()
+    result = _as_dict(_call(account.update_recovery, user_id, secret, password))
+    return {
+        "user_id": str(_get(result, "userId", "userId", default=user_id) or user_id),
+        "updated": bool(result),
+    }
 
 
 _USERS_PAGE_SIZE = 100

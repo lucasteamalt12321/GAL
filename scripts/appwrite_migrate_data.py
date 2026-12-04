@@ -645,6 +645,93 @@ def _selected_tables(tables: Iterable[str] | None) -> set[str]:
     return {name.strip() for name in (tables or []) if name and name.strip()}
 
 
+def _max_numeric_id(databases, db_id: str, collection: str) -> int:
+    """Наибольший бизнес-``id`` коллекции (0, если строк нет)."""
+    largest = 0
+    offset = 0
+    while offset < 1_000_000:
+        result = databases.list_documents(
+            db_id,
+            collection,
+            queries=[
+                Query.select(["id"]),
+                Query.limit(PAGE_SIZE),
+                Query.offset(offset),
+            ],
+        )
+        raw = (
+            result.get("documents", [])
+            if isinstance(result, dict)
+            else getattr(result, "documents", [])
+        )
+        for doc in raw:
+            try:
+                largest = max(largest, int(doc.get("id")))
+            except (TypeError, ValueError):
+                continue
+        if len(raw) < PAGE_SIZE:
+            break
+        offset += PAGE_SIZE
+    return largest
+
+
+def seed_id_counters(
+    databases,
+    db_id: str,
+    tables: Iterable[str] | None = None,
+    *,
+    dry_run: bool = False,
+) -> dict[str, int]:
+    """Завести ``id_counters`` после переноса данных.
+
+    Счётчик каждой коллекции с целочисленным ``id`` поднимается до
+    ``max(existing id) + 1``. Существующее большее значение не понижается,
+    иначе новые строки получили бы уже занятые id.
+    """
+    selected = _selected_tables(tables)
+    seeded: dict[str, int] = {}
+    for table, collection, _pk, _attr in TABLE_MAP:
+        if selected and table not in selected:
+            continue
+        if SCHEMA.get(collection, {}).get("id") != "integer":
+            continue
+        next_value = _max_numeric_id(databases, db_id, collection) + 1
+        if dry_run:
+            seeded[collection] = next_value
+            continue
+        current = 0
+        try:
+            existing = databases.get_document(db_id, COUNTER_COLLECTION, collection)
+            current = int(existing.get("next_value") or 0)
+        except CLIENT_ERRORS:
+            current = 0
+        target = max(current, next_value)
+        if not current:
+            try:
+                databases.create_document(
+                    db_id,
+                    COUNTER_COLLECTION,
+                    collection,
+                    data={"next_value": target},
+                )
+            except CLIENT_ERRORS:
+                databases.update_document(
+                    db_id,
+                    COUNTER_COLLECTION,
+                    collection,
+                    data={"next_value": target},
+                )
+        elif target != current:
+            databases.update_document(
+                db_id,
+                COUNTER_COLLECTION,
+                collection,
+                data={"next_value": target},
+            )
+        seeded[collection] = target
+    return seeded
+
+
 def migrate_data(
     *,
     supabase=None,
@@ -696,6 +783,8 @@ def migrate_data(
     total["dry-run"] += file_stats["dry-run"]
 
     counts = verify_counts(dbs, target_db, rows_by_table, selected, dry_run)
+    counters = seed_id_counters(dbs, target_db, selected, dry_run=dry_run)
+    total["counters"] = len(counters)
     total["ok"] = total["errors"] == 0 and all(
         actual is None or actual == expected for expected, actual in counts.values()
     )

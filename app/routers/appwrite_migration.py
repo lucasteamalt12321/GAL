@@ -74,7 +74,11 @@ def force_reset_page(request: Request, error: str | None = None) -> HTMLResponse
     return templates.TemplateResponse(
         request=request,
         name="auth/force_reset.html",
-        context={"error": error, "user": request.state.user},
+        context={
+            "error": error,
+            "user": request.state.user,
+            "initial_password": settings.appwrite_initial_password,
+        },
     )
 
 
@@ -97,13 +101,16 @@ async def force_reset(request: Request) -> HTMLResponse:
         error = "Временный пароль нельзя использовать повторно. Придумайте новый."
 
     if error is None:
-        from app.services.auth_appwrite import update_password
-
-        session = request.cookies.get("gal_session") or ""
-        from app.services.auth_appwrite import AppwriteAuthError
+        from app.services.auth_appwrite import (
+            AppwriteAuthError,
+            update_user_by_id,
+        )
 
         try:
-            update_password(session, password)
+            # Пароль меняет доверенный сервер по id из проверенной сессии:
+            # Appwrite требует oldPassword для Account.update_password, а
+            # временный пароль пользователь как раз и должен заменить.
+            update_user_by_id(str(request.state.user.id), {"password": password})
         except AppwriteAuthError as exc:
             error = f"Не удалось сохранить пароль: {str(exc)[:200]}"
         else:
@@ -112,5 +119,9 @@ async def force_reset(request: Request) -> HTMLResponse:
     return templates.TemplateResponse(
         request=request,
         name="auth/force_reset.html",
-        context={"error": error, "user": request.state.user},
+        context={
+            "error": error,
+            "user": request.state.user,
+            "initial_password": settings.appwrite_initial_password,
+        },
     )

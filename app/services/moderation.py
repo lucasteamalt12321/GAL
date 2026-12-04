@@ -3,9 +3,9 @@ from datetime import UTC, datetime
 
 import httpx
 from fastapi import Request
-from postgrest.exceptions import APIError
 from storage3.exceptions import StorageException
 
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services import completions as completions_service
 from app.services import top5 as top5_service
@@ -14,7 +14,7 @@ from app.services.ranking import recompute
 logger = logging.getLogger(__name__)
 
 MODERATION_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     StorageException,
     httpx.HTTPError,
     auth_service.SupabaseNotConfiguredError,

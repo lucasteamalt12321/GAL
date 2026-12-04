@@ -25,6 +25,7 @@ import httpx
 from fastapi import Request
 from postgrest.exceptions import APIError
 
+from app.database.errors import BACKEND_ERRORS
 from app.services import auth as auth_service
 from app.services.ranking import recompute
 from app.services.submissions import (
@@ -66,7 +67,7 @@ def _is_missing_schema(exc: APIError) -> bool:
 
 
 TOP5_ERRORS = (
-    APIError,
+    *BACKEND_ERRORS,
     httpx.HTTPError,
     auth_service.SupabaseNotConfiguredError,
 )
@@ -131,6 +132,32 @@ def _db_error(exc: Exception) -> Top5Error:
     if "23505" in text or "duplicate key" in text.lower():
         return Top5Error("Такая запись уже существует.")
     return Top5Error("Не удалось сохранить изменения. Попробуйте ещё раз.")
+
+
+def _record_event(
+    client,
+    application_id: int,
+    actor_id,
+    event_type: str,
+    payload: dict | None = None,
+) -> None:
+    """Append-only журнал заявки: замена SQL-триггеров 027 в Appwrite."""
+    try:
+        client.table("top5_events").insert(
+            {
+                "application_id": int(application_id),
+                "actor_id": actor_id,
+                "event_type": event_type,
+                "payload": payload or {},
+            }
+        ).execute()
+    except TOP5_ERRORS:
+        logger.warning(
+            "top5 event %s for application %s not recorded",
+            event_type,
+            application_id,
+            exc_info=True,
+        )
 
 
 def parse_position(raw: object, *, maximum: int = MAX_POSITION) -> int | None:
@@ -328,7 +355,19 @@ def submit_application(
                 "Заявку на ещё не опубликованное достижение пока нельзя отправить."
             ) from exc
         raise _db_error(exc) from exc
-    return (res.data or [{}])[0]
+    application = (res.data or [{}])[0]
+    if application.get("id") is not None:
+        _record_event(
+            client,
+            int(application["id"]),
+            user.id,
+            "submitted",
+            {
+                "status": application.get("status") or "pending",
+                "proposed_position": position,
+            },
+        )
+    return application
 
 
 def claims_for_completions(client, completion_ids: list[int]) -> dict[int, dict]:
@@ -415,6 +454,12 @@ def close_claims_for_achievement(client, achievement_id: int, reason: str) -> No
     apply_temporary_ratings (достижение больше не published).
     """
     try:
+        active = _read_rows(
+            client.table("top5_applications")
+            .select("id,status")
+            .eq("achievement_id", achievement_id)
+            .in_("status", ["pending", "expert_review"])
+        )
         (
             client.table("top5_applications")
             .update({"status": "cancelled", "decision_reason": reason})
@@ -426,10 +471,24 @@ def close_claims_for_achievement(client, achievement_id: int, reason: str) -> No
         if _is_missing_schema(exc):
             return
         raise
+    for application in active:
+        _record_event(
+            client,
+            int(application["id"]),
+            None,
+            "status_changed",
+            {"from": application.get("status"), "to": "cancelled", "reason": reason},
+        )
 
 
 def cancel_application(request: Request, application_id: int) -> None:
     user, client = _client(request)
+    previous = _read_row(
+        client.table("top5_applications")
+        .select("status,decision_reason")
+        .eq("id", application_id)
+        .maybe_single()
+    )
     try:
         res = (
             client.table("top5_applications")
@@ -443,6 +502,17 @@ def cancel_application(request: Request, application_id: int) -> None:
         raise _db_error(exc) from exc
     if not res.data:
         raise Top5Error("Заявка не найдена или уже рассмотрена.")
+    _record_event(
+        client,
+        application_id,
+        user.id,
+        "status_changed",
+        {
+            "from": (previous or {}).get("status"),
+            "to": "cancelled",
+            "reason": (previous or {}).get("decision_reason") or "",
+        },
+    )
     recompute.try_recompute_temporary_ratings()
 
 
@@ -704,6 +774,18 @@ def decide_application(
     if not res.data:
         raise Top5Error("Заявка не найдена.")
 
+    _record_event(
+        client,
+        application_id,
+        user.id,
+        "status_changed" if application.get("status") != decision else "reason_changed",
+        (
+            {"from": application.get("status"), "to": decision, "reason": reason}
+            if application.get("status") != decision
+            else {"reason": reason}
+        ),
+    )
+
     if position is not None and decision == "approved":
         try:
             _save_evaluation(
@@ -752,7 +834,8 @@ def _save_evaluation(
     note: str,
 ) -> None:
     application_id = int(application["id"])
-    evaluator_type = _evaluation_type(client, application_id, user.id) or "moderator"
+    stored_type = _evaluation_type(client, application_id, user.id)
+    evaluator_type = stored_type or "moderator"
     client.table("top5_evaluations").upsert(
         {
             "application_id": application_id,
@@ -763,3 +846,14 @@ def _save_evaluation(
         },
         on_conflict="application_id,evaluator_id",
     ).execute()
+    _record_event(
+        client,
+        application_id,
+        user.id,
+        "evaluation_updated" if stored_type else "evaluation_recorded",
+        {
+            "evaluator_id": user.id,
+            "evaluator_type": evaluator_type,
+            "estimated_position": position,
+        },
+    )

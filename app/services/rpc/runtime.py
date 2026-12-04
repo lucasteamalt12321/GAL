@@ -186,7 +186,8 @@ def _insert_row(client, table: str, row: Mapping[str, Any]) -> dict:
             data[primary_key] = _next_id(client, table, primary_key)
         # AppwriteCompat выбирает id документа по полю ``id``; без него он
         # может взять user_id и сломать числовой первичный ключ.
-        data.setdefault("id", data[primary_key])
+        if primary_key == "id":
+            data.setdefault("id", data[primary_key])
     created = _rows(client.table(table).insert(data).execute())
     return created[0] if created else data
 
@@ -248,7 +249,8 @@ def _resolve_actor(client, params: Mapping[str, Any] | None = None) -> str | Non
             claims = json.loads(base64.urlsafe_b64decode(payload))
         except (ValueError, TypeError, json.JSONDecodeError):
             claims = {}
-        subject = claims.get("sub")
+        # Appwrite JWT кладёт пользователя в ``userId``; Supabase — в ``sub``.
+        subject = claims.get("sub") or claims.get("userId")
         if subject:
             return str(subject)
     return None
