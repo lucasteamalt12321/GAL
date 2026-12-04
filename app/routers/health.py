@@ -12,6 +12,10 @@ def health() -> dict:
         "status": "ok",
         "service": settings.app_name,
         "environment": settings.app_env,
+        "backends": {
+            "database": settings.database_backend,
+            "auth": settings.auth_backend,
+        },
         "supabase": {
             "configured": settings.supabase_configured,
             "service_role_configured": settings.service_role_configured,

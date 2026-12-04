@@ -12,6 +12,7 @@ def test_health_ok() -> None:
     assert data["status"] == "ok"
     assert data["service"] == "GAL"
     assert "supabase" in data
+    assert set(data["backends"]) == {"database", "auth"}
 
 
 def test_health_without_secrets() -> None:
