@@ -56,6 +56,7 @@ __all__ = [
     "create_user",
     "get_user",
     "get_user_by_id",
+    "has_password",
     "list_users",
     "refresh_session",
     "reset_password_for_email",
@@ -360,6 +361,19 @@ def get_user_by_id(uid: str) -> dict[str, Any]:
     if not uid:
         raise AppwriteAuthValidationError("Missing user id")
     return _normalize_user(_call(_users().get, uid))
+
+
+def has_password(uid: str) -> bool:
+    """True, если у пользователя Appwrite установлен непустой пароль.
+
+    ``Users.get`` отдаёт поле ``password`` только административному ключу:
+    ``None``/пустая строка означают отсутствие входа по паролю, хеш — что
+    пароль задан. На этом основана страница первичной установки пароля.
+    """
+    if not uid:
+        raise AppwriteAuthValidationError("Missing user id")
+    raw = _as_dict(_call(_users().get, uid))
+    return bool(raw.get("password"))
 
 
 def _create_jwt(uid: str, session_id: str | None = None) -> str:

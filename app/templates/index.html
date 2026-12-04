@@ -11,6 +11,7 @@
     <a class="btn btn-primary" href="/achievements">Смотреть достижения</a>
     <a class="btn" href="/leaderboard">Игроки</a>
     {% if not request.state.user %}
+      <a class="btn" href="/auth/reset-password">Задать пароль</a>
       <a class="btn" href="/auth/register">Присоединиться</a>
     {% endif %}
   </div>

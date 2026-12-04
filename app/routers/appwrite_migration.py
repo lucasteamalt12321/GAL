@@ -4,6 +4,9 @@
   подписанный внутренний URL, API-ключ Appwrite в ответе не участвует.
 * ``/auth/force-reset`` — временная страница смены пароля для пользователей,
   перенесённых из Supabase Auth с общим паролем.
+* ``/auth/reset-password`` — первичная установка пароля по никнейму. Работает
+  без входа и только пока у аккаунта пустой пароль; повторно страница
+  отказывает, чтобы нельзя было перехватить уже настроенный аккаунт.
 """
 
 from __future__ import annotations
@@ -125,3 +128,75 @@ async def force_reset(request: Request) -> HTMLResponse:
             "initial_password": settings.appwrite_initial_password,
         },
     )
+
+
+@router.get(
+    "/auth/reset-password", response_class=HTMLResponse, include_in_schema=False
+)
+def reset_password_page(request: Request, error: str | None = None) -> HTMLResponse:
+    settings = get_settings()
+    if not settings.appwrite_auth_enabled:
+        return RedirectResponse("/", status_code=303)
+    return templates.TemplateResponse(
+        request=request,
+        name="auth/reset_password.html",
+        context={"error": error, "username": "", "done": False},
+    )
+
+
+@router.post(
+    "/auth/reset-password", response_class=HTMLResponse, include_in_schema=False
+)
+async def reset_password(request: Request) -> HTMLResponse:
+    """Первичная установка пароля по никнейму, без входа и без oldPassword.
+
+    Страница намеренно не требует аутентификации: после cutover у всех
+    пользователей пустой пароль, поэтому войти для смены они не могут.
+    Защита от перехвата — проверка, что пароль у аккаунта ещё пустой:
+    повторно установить пароль через эту страницу нельзя.
+    """
+    settings = get_settings()
+    if not settings.appwrite_auth_enabled:
+        return RedirectResponse("/", status_code=303)
+
+    from app.services import auth as auth_service
+    from app.services import auth_appwrite
+
+    username = (await body_field(request, "username")).strip()
+    password = (await body_field(request, "password")).strip()
+    confirm = (await body_field(request, "password2")).strip()
+
+    def render(error: str | None = None, done: bool = False) -> HTMLResponse:
+        return templates.TemplateResponse(
+            request=request,
+            name="auth/reset_password.html",
+            context={"error": error, "username": username, "done": done},
+        )
+
+    if not username:
+        return render("Укажите никнейм.")
+    if password != confirm:
+        return render("Пароли не совпадают.")
+    if len(password) < 8:
+        return render("Пароль должен быть не короче 8 символов.")
+
+    try:
+        account = auth_service.resolve_login_account(username)
+    except (*auth_service.AUTH_ERRORS, auth_service.LoginLookupUnavailableError):
+        return render("Сервис входа временно недоступен. Попробуйте позже.")
+
+    if account is None or not account[0]:
+        return render("Пользователь с таким никнеймом не найден.")
+
+    profile_id = account[0]
+    try:
+        if auth_appwrite.has_password(profile_id):
+            return render(
+                "Пароль уже установлен. Эта страница работает только для "
+                "аккаунтов без пароля."
+            )
+        auth_appwrite.update_user_by_id(profile_id, {"password": password})
+    except auth_appwrite.AppwriteAuthError:
+        return render("Не удалось сохранить пароль. Попробуйте позже.")
+
+    return render(done=True)
